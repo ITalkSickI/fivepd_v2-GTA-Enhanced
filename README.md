@@ -1,5 +1,8 @@
 # FivePD v2.0
 
+[Download and build the GTA V Enhanced resource](enhanced/README.md).
+
+
 > Development has officially ceased.
 > This repository is maintained as an archive. The code is provided "as-is" for the community to fork and maintain independently. No further updates, support, or bug fixes will be provided.
 

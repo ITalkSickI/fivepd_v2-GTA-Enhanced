@@ -1,0 +1,8 @@
+/fivepd/Logs/
+/fivepd/crashes/
+/fivepd/Compat/Legacy/
+/fivepd/Compat/Tools/PatchFivePDServer.exe
+/fivepd/Config/general.json
+*.sqlite
+*.sqlite3
+*.db
