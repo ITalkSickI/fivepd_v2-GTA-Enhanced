@@ -454,6 +454,43 @@ namespace FivePD.EnhancedCompat
             }
         }
 
+        public static string GetLocalizationPayload(Dictionary<string, string> cache, string locale, string defaultLanguage)
+        {
+            string preferred = FindLocalization(cache, locale);
+            if (preferred != null)
+            {
+                return preferred;
+            }
+
+            // A client expects JSON. The bootstrap still independently validates that the configured default exists.
+            return FindLocalization(cache, defaultLanguage) ?? "{}";
+        }
+
+        private static string FindLocalization(Dictionary<string, string> cache, string locale)
+        {
+            if (string.IsNullOrWhiteSpace(locale))
+            {
+                return null;
+            }
+
+            locale = locale.Trim();
+            string payload;
+            if (cache.TryGetValue(locale, out payload) && !string.IsNullOrWhiteSpace(payload))
+            {
+                return payload;
+            }
+
+            foreach (var entry in cache)
+            {
+                if (string.Equals(entry.Key, locale, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(entry.Value))
+                {
+                    return entry.Value;
+                }
+            }
+            return null;
+        }
+
         public static bool ValidateEula(out string message)
         {
             const string path = "eula.txt";

@@ -395,6 +395,52 @@ namespace FivePD.EnhancedCompat.Build
 
             MethodDefinition localize = localization.Methods.Single(method => method.Name == "LoadLocalizations");
             MethodDefinition updatePlayers = localization.Methods.Single(method => method.Name == "UpdateLocalizationForPlayers");
+            MethodDefinition localizationPayload = localization.Methods.Single(method => method.Name == "GetLocalization");
+            MethodDefinition onRequest = localization.Methods.Single(method => method.Name == "OnGetDefaultOrPreferred");
+            Instruction defaultRead = onRequest.Body.Instructions.Single(instruction =>
+                Calls(instruction, "FivePD.Common.ConfigModels.GeneralConfig", "get_DefaultLanguage"));
+            var defaultGetter = (MethodReference)defaultRead.Operand;
+            var configGetter = (MethodReference)defaultRead.Previous.Operand;
+            // A request without a saved preference now passes null to the shared resolver.
+            foreach (Instruction instruction in new[] { defaultRead, defaultRead.Previous, defaultRead.Previous.Previous })
+            {
+                instruction.OpCode = OpCodes.Nop;
+                instruction.Operand = null;
+            }
+            defaultRead.Previous.Previous.Previous.OpCode = OpCodes.Ldnull;
+
+            // Route startup refreshes through the same language resolution as client requests and settings changes.
+            Instruction cacheRead = updatePlayers.Body.Instructions.Single(instruction =>
+                instruction.OpCode == OpCodes.Ldfld && ((FieldReference)instruction.Operand).Name == "_localizationCache");
+            Instruction indexRead = updatePlayers.Body.Instructions.Single(instruction =>
+            {
+                var call = instruction.Operand as MethodReference;
+                return call != null && call.Name == "get_Item" &&
+                    call.DeclaringType.Name == "Dictionary`2";
+            });
+            cacheRead.OpCode = OpCodes.Nop;
+            cacheRead.Operand = null;
+            indexRead.OpCode = OpCodes.Call;
+            indexRead.Operand = localizationPayload;
+
+            il = ResetBody(localizationPayload);
+            LoadInstanceField(il, localization, "_localizationCache");
+            il.Emit(OpCodes.Ldarg_1);
+            LoadInstanceField(il, localization, "_configService");
+            Instruction noDefault = il.Create(OpCodes.Pop);
+            Instruction selectPayload = il.Create(OpCodes.Call, ImportBridgeMethod(module, bridge, "GetLocalizationPayload"));
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brfalse_S, noDefault);
+            il.Emit(OpCodes.Callvirt, configGetter);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brfalse_S, noDefault);
+            il.Emit(OpCodes.Callvirt, defaultGetter);
+            il.Emit(OpCodes.Br_S, selectPayload);
+            il.Append(noDefault);
+            il.Emit(OpCodes.Ldnull);
+            il.Append(selectPayload);
+            il.Emit(OpCodes.Ret);
+
             il = ResetBody(localize);
             LoadInstanceField(il, localization, "_availableLocalizations");
             LoadInstanceField(il, localization, "_localizationCache");

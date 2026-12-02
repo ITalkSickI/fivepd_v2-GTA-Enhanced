@@ -188,7 +188,8 @@ if (-not (Test-Path -LiteralPath $consoleBackup)) {
     "/out:$patcher" `
     $patcherSource `
     (Join-Path $compatRoot "PatchFivePDClient.cs") `
-    (Join-Path $compatRoot "PatchFivePDRuntime.cs")
+    (Join-Path $compatRoot "PatchFivePDRuntime.cs") `
+    (Join-Path $compatRoot "PatchFivePDStartupAndStorage.cs")
 
 if ($LASTEXITCODE -ne 0) {
     throw "FivePD server patcher build failed with exit code $LASTEXITCODE."
@@ -208,6 +209,7 @@ if ($LASTEXITCODE -ne 0) {
     "/reference:$(Join-Path $serverDirectory 'YamlDotNet.dll')" `
     "/out:$resourceFiles" `
     $resourceFilesSource `
+    (Join-Path $compatRoot "FivePD.IncidentStorage.cs") `
     (Join-Path $compatRoot "FivePD.VehicleSpawner.cs") `
     $compatibilityValues
 if ($LASTEXITCODE -ne 0) {
@@ -232,6 +234,7 @@ Copy-Item -LiteralPath $jsonAssembly -Destination (Join-Path $clientDirectory "N
     "/reference:$jsonAssembly" `
     "/out:$clientBridge" `
     (Join-Path $compatRoot "FivePD.ClientCompat.cs") `
+    (Join-Path $compatRoot "FivePD.NpcSeating.cs") `
     $compatibilityValues
 if ($LASTEXITCODE -ne 0) {
     throw "FivePD client compatibility assembly build failed with exit code $LASTEXITCODE."
@@ -314,4 +317,20 @@ foreach ($dependencyName in $pinnedDatabaseDependencies.Keys) {
     Copy-Item -LiteralPath (Join-Path $vendorDirectory $dependencyName) -Destination $serverDirectory -Force
 }
 Copy-Item -LiteralPath $bundledAddon -Destination $serverDirectory -Force
+
+$legacyPatrolDir = Join-Path $compatRoot 'LegacyPatrol'
+$legacyPatrolAssembly = Join-Path $serverDirectory 'FivePD.IA.LegacyPatrol.dll'
+$legacyPatrolSources = @(Get-ChildItem -LiteralPath $legacyPatrolDir -File -Filter '*.cs' | ForEach-Object FullName)
+& $compiler `
+    /nologo /target:library /optimize+ /debug- /langversion:5 `
+    /reference:System.Data.dll `
+    "/reference:$citizenFx" `
+    "/reference:$netstandard" `
+    "/reference:$serverAssembly" `
+    "/reference:$jsonAssembly" `
+    "/out:$legacyPatrolAssembly" `
+    $legacyPatrolSources
+if ($LASTEXITCODE -ne 0) {
+    throw "FivePD Legacy Patrol add-on build failed with exit code $LASTEXITCODE."
+}
 Write-Host "Built Enhanced-compatible FivePD server assemblies and $output"

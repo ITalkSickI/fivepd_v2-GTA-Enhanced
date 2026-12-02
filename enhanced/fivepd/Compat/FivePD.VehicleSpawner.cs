@@ -11,6 +11,7 @@ using FivePD.Server.Models;
 using FivePD.Server.UIModels;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Serilog;
 
 namespace FivePD.EnhancedCompat
 {
@@ -24,18 +25,25 @@ namespace FivePD.EnhancedCompat
                 throw new InvalidOperationException("FiveM returned no handle for the vehicle.");
             }
 
-            for (int attempt = 0; attempt < 50 && !API.DoesEntityExist(handle); attempt++)
+            for (int attempt = 0; attempt < 50 && !IsNetworkedVehicleReady(handle); attempt++)
             {
                 await Task.Delay(100);
             }
-            if (!API.DoesEntityExist(handle))
+            if (!IsNetworkedVehicleReady(handle))
             {
-                API.DeleteEntity(handle);
-                throw new TimeoutException("FiveM did not create the vehicle within five seconds.");
+                if (API.DoesEntityExist(handle))
+                {
+                    API.DeleteEntity(handle);
+                }
+                throw new TimeoutException("FiveM did not create a networked vehicle within five seconds.");
             }
 
-            API.SetEntityDistanceCullingRadius(handle, 10000f);
             return FVehicle.FromVehicle(new Vehicle(handle));
+        }
+
+        private static bool IsNetworkedVehicleReady(int handle)
+        {
+            return API.DoesEntityExist(handle) && API.NetworkGetNetworkIdFromEntity(handle) > 0;
         }
 
         public static async Task SpawnFromMenu(
@@ -71,10 +79,7 @@ namespace FivePD.EnhancedCompat
             }
             catch (Exception exception)
             {
-                if (!(exception is InvalidOperationException) && !(exception is TimeoutException))
-                {
-                    throw;
-                }
+                Log.Warning(exception, "FivePD failed to spawn the selected police vehicle ({Model}).", selected.Model);
                 Notify(notifications, player, "The selected police vehicle could not be spawned.");
                 return;
             }

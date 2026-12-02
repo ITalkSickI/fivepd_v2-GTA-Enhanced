@@ -60,7 +60,23 @@ ORDER BY expected.table_name;
 -- foreign keys to fivepd_callout_details.Id and fivepd_departments.Id.
 SHOW CREATE TABLE fivepd_callout_details_departments;
 
+-- Histories use a non-empty application-assigned varchar key, not AUTO_INCREMENT.
+SHOW CREATE TABLE fivepd_incident_histories;
+SELECT COUNT(*) AS legacy_empty_history_ids FROM fivepd_incident_histories WHERE Id = '';
+
+-- Enhanced.18: expect seven registered legacy patrol callouts after startup.
+SELECT TypeName, Active
+FROM fivepd_callout_details
+WHERE AssemblyName IN ('FivePD.IA.LegacyPatrol', 'FivePD.IA.AmbientEvents')
+ORDER BY AssemblyName, TypeName;
+
 SELECT 'departments' AS data_group, COUNT(*) AS row_count FROM fivepd_departments
 UNION ALL SELECT 'ranks', COUNT(*) FROM fivepd_ranks
 UNION ALL SELECT 'callout types', COUNT(*) FROM fivepd_callout_details
 UNION ALL SELECT 'users', COUNT(*) FROM fivepd_users;
+
+-- Classic archive is created lazily, after the first successful F3 session.
+-- No row here before first use does not mean the core schema is broken.
+SELECT TABLE_NAME, ENGINE
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fivepd_classic_records';

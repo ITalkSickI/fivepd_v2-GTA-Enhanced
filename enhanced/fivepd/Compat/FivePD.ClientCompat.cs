@@ -10,7 +10,7 @@ using Cfx = CitizenFX.Core.Native.API;
 
 namespace FivePD.EnhancedCompat
 {
-    public static class ClientCompatibility
+    public static partial class ClientCompatibility
     {
         private static readonly char[] LogWordSeparators = { ' ', '.', ',', ':', '-', '/', '\\' };
         private static readonly char[] LogLineSeparators = { ' ', '\r', '\n' };

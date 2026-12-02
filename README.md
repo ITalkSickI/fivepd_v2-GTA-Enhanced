@@ -2,7 +2,7 @@
 
 # FivePD v2.0 – Enhanced
 
-The current build is **2.0.0-enhanced.14**. The installable resource is in [`enhanced/fivepd`](enhanced/fivepd/). See the [installation and build guide](enhanced/README.md) for setup and gameplay tests.
+The current build is **2.0.0-enhanced.19**. The installable resource is in [`enhanced/fivepd`](enhanced/fivepd/). See the [installation and build guide](enhanced/README.md) for setup and gameplay tests.
 
 ## Project goals
 

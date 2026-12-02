@@ -1,9 +1,30 @@
-- Title: Test item 1
+- Title: pen
+  Illegal: false
+  Location: all
+- Title: phone
   Illegal: false
   Location: ped
-- Title: Test item 2
+- Title: notebook
   Illegal: false
   Location: vehicle
-- Title: Test item 3
+- Title: marijuana
+  Illegal: true
+  Location: all
+- Title: watch
   Illegal: false
+  Location: ped
+- Title: ID card
+  Illegal: false
+  Location: ped
+- Title: wallet
+  Illegal: false
+  Location: all
+- Title: headphones
+  Illegal: false
+  Location: all
+- Title: keys
+  Illegal: false
+  Location: all
+- Title: knife
+  Illegal: true
   Location: all

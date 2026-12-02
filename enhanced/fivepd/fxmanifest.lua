@@ -3,10 +3,14 @@ game 'gta5'
 
 author 'FivePD'
 description 'FivePD 2.0 with GTA V Enhanced compatibility fixes'
-version '2.0.0-enhanced.14'
+version '2.0.0-enhanced.19'
 
 ui_page 'Libraries/FivePD.Nui/index.html'
-client_script 'Libraries/FivePD.Client/FivePD.Client.net.dll'
+client_scripts {
+    'Libraries/FivePD.Client/FivePD.Client.net.dll',
+    'LegacyPatrol/client.lua',
+    'ClassicMdt/client.lua'
+}
 server_scripts {
     'Libraries/FivePD.Server.Enhanced/FivePD.Server.net.dll',
     -- Clears player-scoped state before Enhanced reuses a server ID.
@@ -17,12 +21,14 @@ server_scripts {
 fivepd_localization 'Localizations/en-US.json'
 fivepd_localization 'Localizations/en-US-TEST.json'
 fivepd_localization 'Localizations/hu-HU.json'
-fivepd_addon 'Libraries/Addons/AmbientEvents/metadata.yaml'
+fivepd_addon 'Libraries/Addons/LegacyPatrol/metadata.yaml'
 
 files {
     'Libraries/FivePD.Client/**/*',
     'Libraries/FivePD.Nui/**/*',
-    'Localizations/**/*'
+    'Localizations/**/*',
+    'LegacyPatrol/layout.json',
+    'ClassicMdt/ui/*'
 }
 
 -- Config stays server-only because general.yaml contains database credentials.

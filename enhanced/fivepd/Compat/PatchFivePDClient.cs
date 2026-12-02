@@ -240,6 +240,23 @@ namespace FivePD.EnhancedCompat.Build
 
         private static void FixGameplayClient(ModuleDefinition module, TypeDefinition bridge)
         {
+            TypeDefinition pedService = module.GetType("FivePD.Client.Services.PedService");
+            MethodDefinition invoke = pedService.NestedTypes.Single(type =>
+                type.Name.StartsWith("<InvokeMethod>d__", StringComparison.Ordinal)).Methods.Single(method => method.Name == "MoveNext");
+            Instruction place = invoke.Body.Instructions.Single(instruction => Calls(instruction, "CitizenFX.Core.Ped", "SetIntoVehicle"));
+            Instruction vehicle = invoke.Body.Instructions.Single(instruction => Calls(instruction, "CitizenFX.Core.Entity", "FromNetworkId"));
+            if (vehicle.Next.OpCode != OpCodes.Isinst || ((TypeReference)vehicle.Next.Operand).FullName != "CitizenFX.Core.Vehicle")
+            {
+                throw new InvalidOperationException("The FivePD NPC seating layout changed.");
+            }
+            vehicle.Next.OpCode = OpCodes.Nop;
+            vehicle.Next.Operand = null;
+            vehicle.OpCode = OpCodes.Nop;
+            vehicle.Operand = null;
+            place.OpCode = OpCodes.Call;
+            place.Operand = ImportBridgeMethod(module, bridge, "SeatNetworkPedAsync");
+            invoke.Body.GetILProcessor().InsertAfter(place, Instruction.Create(OpCodes.Pop));
+
             TypeDefinition entities = module.GetType("FivePD.Client.Services.EntityService");
             var nearest = entities.Methods.Single(method => method.Name == "GetClosestEntityToPlayer");
             Instruction boxedId = nearest.Body.Instructions.Single(instruction => instruction.OpCode == OpCodes.Box);

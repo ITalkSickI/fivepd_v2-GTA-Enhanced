@@ -56,6 +56,17 @@ try {
         ForEach-Object { Get-Calls $_ 'ApplyHandcuffs' })
     Assert ($cuffCalls.Count -eq 1) 'The cuff event does not use the Enhanced handler.'
 
+    $ped = $client.GetType('FivePD.Client.Services.PedService')
+    $invoke = ($ped.NestedTypes | Where-Object Name -Like '<InvokeMethod>d__*').Methods | Where-Object Name -EQ 'MoveNext'
+    Assert (@(Get-Calls $invoke 'SeatNetworkPedAsync').Count -eq 1 -and @(Get-Calls $invoke 'SetIntoVehicle').Count -eq 0) 'NPC seating still calls the unsafe wrapper.'
+    $setOptions = Get-Method $server 'FivePD.Server.Services.MenuService' 'SetValueOfProperty'
+    Assert (@(Get-Calls $setOptions 'set_Options').Count -eq 1) 'The menu still depends on reflection for list replacement.'
+    $legacy = [Mono.Cecil.ModuleDefinition]::ReadModule((Join-Path $serverDir 'FivePD.IA.LegacyPatrol.dll'))
+    try {
+        Assert (@($legacy.AssemblyReferences | Where-Object Name -EQ 'Microsoft.CSharp').Count -eq 0) 'Legacy patrol contains a blocked dynamic binder.'
+    }
+    finally { $legacy.Dispose() }
+
     $traffic = Get-Method $server 'FivePD.Server.Services.InteractionService' 'OnVehicleAlerted'
     Assert (@(Get-Calls $traffic 'HandleVehicleAlert').Count -eq 1) 'Traffic alert does not use the validated handler.'
     $validated = Get-Method $bridge 'FivePD.EnhancedCompat.ResourceFiles' 'HandleVehicleAlert'
@@ -65,13 +76,49 @@ try {
     $wrap = Get-Method $server 'FivePD.Common.Models.FStateBagObservable`1' '.ctor'
     Assert (@(Get-Calls $wrap 'InitializeReplicatedState').Count -eq 1) 'New wrappers can overwrite replicated state.'
 
+    $localization = 'FivePD.Server.Services.LocalizationService'
+    $refreshLanguages = Get-Method $server $localization 'UpdateLocalizationForPlayers'
+    $loadLanguage = Get-Method $server $localization 'GetLocalization'
+    Assert (@(Get-Calls $refreshLanguages 'get_Item').Count -eq 0 -and
+        @(Get-Calls $refreshLanguages 'GetLocalization').Count -eq 1 -and
+        @(Get-Calls $loadLanguage 'GetLocalizationPayload').Count -eq 1) 'Startup localization can bypass the null-safe fallback.'
+
+    $entities = 'FivePD.Server.Services.EntityService'
+    $spawn = Get-Method $server $entities 'SpawnVehicleAsync'
+    $clearArea = Get-Method $server $entities 'ClearArea'
+    $clearCall = @(Get-Calls $spawn 'ClearArea')
+    Assert ($clearCall.Count -eq 1 -and $clearCall[0].Previous.OpCode.Name -eq 'ldc.r4' -and
+        $clearCall[0].Previous.Operand -eq $clearArea.Parameters[1].Constant) 'SpawnVehicleAsync must pass the optional ClearArea radius in IL.'
+
+    $histories = 'FivePD.Server.Repositories.IncidentHistoryRepository'
+    $save = Get-Method $server $histories 'Add'
+    $attach = Get-Method $server $histories 'AttachUser'
+    Assert (@(Get-Calls $save 'Save').Count -eq 1 -and @(Get-Calls $save 'ExecuteScalar').Count -eq 0) 'Incident history must not request an auto-increment id.'
+    Assert (@(Get-Calls $attach 'AttachUser').Count -eq 1) 'Incident users must use the Enhanced history writer.'
+    $registerStop = Get-Method $server 'FivePD.Server.Services.TrafficStopServices.TrafficStopService' 'GenerateTrafficStop'
+    $assigned = @(Get-Calls $registerStop 'AssignUnitToTrafficStop')
+    $publish = @(Get-Calls $registerStop 'get_InternalTrafficStops')
+    Assert ($assigned.Count -eq 1 -and $publish.Count -eq 1 -and $assigned[0].Offset -lt $publish[0].Offset -and
+        $assigned[0].Next.OpCode.Name -like 'brtrue*') 'Traffic stops must not be published until the assignment succeeds.'
+    $resilient = Get-Method $server 'FivePD.Server.Database.ResilientConnection' 'IsDatabaseUnavailable'
+    $handleError = Get-Method $server 'FivePD.Server.LifecycleHandler' 'HandleError'
+    Assert (@(Get-Calls $resilient 'IsMySqlOutage').Count -eq 1 -and @(Get-Calls $handleError 'IsMySqlOutage').Count -eq 1) 'SQL statement errors must not use the outage path.'
+
+    $bootstrap = Get-Method $server 'FivePD.Server.Bootstrapper' 'RunNextPhaseAsync'
+    $begin = $bootstrap.Body.Instructions[0]
+    Assert ($begin.OpCode.Name -eq 'ldsfld' -and $begin.Operand.Name -eq 'IsStopped' -and
+        $begin.Next.OpCode.Name -like 'brtrue*') 'Bootstrap continued after lifecycle shutdown.'
+    $queue = $server.GetType('FivePD.Server.Services.ConcurrentTickQueueService')
+    $oldTickCalls = @($queue.Methods | Where-Object HasBody | ForEach-Object { Get-Calls $_ 'ScheduleResourceTick' })
+    Assert ($oldTickCalls.Count -eq 0) 'The Enhanced queue still calls the deprecated ScheduleResourceTick native.'
+
     $handler = $server.GetType('FivePD.Server.FeedbackHandler')
     $webhook = @(Get-AllTypes $handler | ForEach-Object { $_.Methods } | Where-Object HasBody |
         ForEach-Object { $_.Body.Instructions } | Where-Object {
             $_.Operand -is [string] -and $_.Operand -like 'https://discord.com/api/webhooks/*'
         })
     Assert ($webhook.Count -eq 0) 'Server DLL still contains a built-in webhook URL.'
-    Write-Output 'Gameplay build checks passed: welcome, locations, cuffs, traffic stop, state, feedback.'
+    Write-Output 'Gameplay build checks passed: welcome, locations, cuffs, traffic stops, vehicle spawning, database, startup, localization, state, feedback.'
 }
 finally {
     $bridge.Dispose()

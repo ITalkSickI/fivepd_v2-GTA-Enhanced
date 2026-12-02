@@ -3,6 +3,15 @@
 Dieses Paket enthält eine Kompatibilitätsschicht für den aktuellen Enhanced-
 Server. Das Verzeichnis muss weiterhin `fivepd` heißen.
 
+Enhanced.18 bietet das originale FivePD-1.5.2-MDT auf `F3` neben dem
+2.0-MDT auf `B`. Installation, Akten, Datenbankprüfung und die Zuordnung
+alter Ausrüstungsregeln stehen in `LEGACY-PATROL.md`.
+
+Enhanced.19 behebt einen Client-Absturz beim Einsetzen von NPCs in noch
+nicht geladene Fahrzeuge, den von Enhanced abgewiesenen Legacy-Garagenaufruf
+und die Aktualisierung der Fahrzeug- und Ausrüstungslisten. Das Datenbankschema
+ändert sich gegenüber Enhanced.18 nicht.
+
 ## Was angepasst wurde
 
 - Das Manifest liefert nun den tatsächlich vorhandenen Ordner `Localizations`
@@ -69,12 +78,27 @@ Server. Das Verzeichnis muss weiterhin `fivepd` heißen.
 - Traffic Stops wählen ein besetztes NPC-Fahrzeug vor dem Streifenwagen.
   Der Server prüft Fahrer, Fahrzeug und Dienststatus vor dem Setzen des
   Stop-Status. Neue NPC-Wrapper überschreiben keinen vorhandenen Stop-Status.
+- Der Fahrzeug-Spawner übergibt den vollständigen Parametersatz und wartet
+  auf die Netzwerk-ID des neuen Fahrzeugs. Fahrzeugdatenbank und Menüauswahl
+  bleiben unverändert.
+- Neue Einsatzhistorien verwenden die ID des laufenden Einsatzes als
+  Primärschlüssel. Die zugehörigen Benutzer werden mit demselben Vorgang
+  gespeichert. SQL-Constraint-Fehler werden nicht mehr mit einer
+  unterbrochenen Datenbankverbindung verwechselt.
+- FivePD führt nach einem Startabbruch keine weiteren Bootstrap-Phasen aus.
+  Die Aufgabenwarteschlange nutzt den regulären Enhanced-Server-Tick.
+- Wenn ein Spielerprofil keine gültige Sprache gespeichert hat, verwendet
+  FivePD die konfigurierte `DefaultLanguage`. Bestehende Profile werden
+  dabei nicht geändert. Die Standardsprache muss weiterhin geladen sein.
+- Legacy Patrol bringt die sieben Einsätze aus dem alten Paket und ergänzt
+  das Streifenmenü um Gefängnisübergabe, Stationen, Garage, zusätzliche
+  Hilfsdienste und weitere Werkzeuge. Siehe [Legacy-Patrol-Anleitung](LEGACY-PATROL.md).
 
 ## Installation
 
 Die aktiven Server-Assemblies liegen unter `Libraries/FivePD.Server.Enhanced`.
 Bei einem Update den alten Resource-Ordner außerhalb von `resources` sichern
-und Version `2.0.0-enhanced.14` in einen neuen Ordner `fivepd` entpacken.
+und Version `2.0.0-enhanced.17` in einen neuen Ordner `fivepd` entpacken.
 Enhanced bezieht `CitizenFX.Core.Server` und `System.Numerics.Vectors` aus
 seinem Serverartefakt. Alte Referenzen bleiben im Quellpaket unter
 `Compat/References` und `Compat/Legacy`.
@@ -90,7 +114,9 @@ seinem Serverartefakt. Alte Referenzen bleiben im Quellpaket unter
    der Benutzer die nötigen Rechte besitzt. SQLite ist mit dem alten nativen
    FivePD-Provider unter Enhanced nicht verfügbar.
 5. Bei einem Update die bestehende Konfiguration und `eula.txt` übernehmen.
-   Den Cfx-Server vollständig neu starten und auf diese Meldungen achten.
+   Bei einer Neuinstallation die EULA lesen und, falls du zustimmst,
+   `EULA: TRUE` in `eula.txt` setzen. Den Cfx-Server vollständig neu starten
+   und auf diese Meldungen achten.
    - `Found 1 manifest-declared addons` bei Verwendung des mitgelieferten Add-ons
    - `[FivePD:Enhanced] Player lifetime compatibility enabled.`
    - `FivePD bootstrapping has completed`
@@ -107,12 +133,15 @@ seinem Serverartefakt. Alte Referenzen bleiben im Quellpaket unter
    Punkte auf der Department-Karte setzen, speichern und die Seite neu öffnen.
    Für die Menütests zuerst
    einem Department beitreten und `On Duty` gehen. Fahrzeuge und Loadouts
-   müssen im MDT hinterlegt sein.
+   müssen im MDT hinterlegt sein. Mit `F10` ein Polizeifahrzeug auswählen und
+   bestätigen. Prüfen, ob es gespawnt wird und du darin Platz nimmst.
 3. Zu Fuß nahe einem freien NPC `E` halten. Sobald der NPC angehalten hat,
    `X` drücken und **Detain / Release** wählen. Erneut wählen, um zu lösen.
 4. Im als Polizeifahrzeug konfigurierten Modell hinter ein fahrendes
    NPC-Fahrzeug fahren. Linke Umschalttaste etwa eine halbe Sekunde halten.
    Je nach konfigurierter Wahrscheinlichkeit kann der NPC auch fliehen.
+   Nach zwei getrennten Stops prüfen, ob beide mit eigener ID in der
+   Einsatzhistorie gespeichert wurden und FivePD weiterhin läuft.
 
 ## MariaDB prüfen
 
@@ -121,6 +150,11 @@ in `__fivepd_migrations`. Das mitgelieferte `MARIADB-CHECK.sql` prüft,
 welche der 31 erwarteten Tabellen vorhanden sind, und zeigt die Struktur der
 Callout-Abteilungszuordnung. Eine leere Ausgabe unter `missing_table`
 bedeutet, dass alle erwarteten Tabellen vorhanden sind.
+
+`legacy_empty_history_ids` zählt Einträge, die durch den alten Fehler mit
+leerer Historien-ID gespeichert wurden. Das Update funktioniert auch, wenn
+dort `1` steht, und verändert keine vorhandenen Historien. Es benötigt keine
+neue Migration. Die Abfragen ändern keine Daten.
 
 ```bash
 mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u fivepd_app -p -D fivepd < MARIADB-CHECK.sql

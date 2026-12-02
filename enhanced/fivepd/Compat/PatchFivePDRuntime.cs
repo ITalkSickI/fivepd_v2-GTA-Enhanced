@@ -19,11 +19,51 @@ namespace FivePD.EnhancedCompat.Build
             FixDismissCallout(module, bridge);
             FixEntityCleanup(module, bridge);
             FixVehicleSpawning(module, bridgeModule);
+            FixStartupAndStorage(module, bridgeModule);
             FixFeedback(module, bridge);
             FixGameplayServer(module, bridge);
+            FixMenuListOptions(module);
             FixDepartmentAreaPoints(module, bridge);
             module.AssemblyReferences.Remove(
                 module.AssemblyReferences.Single(reference => reference.Name == "Microsoft.CSharp"));
+        }
+
+        private static void FixMenuListOptions(ModuleDefinition module)
+        {
+            // Enhanced's reflection path could read Options but could not invoke
+            // its private setter. Set this particular typed property directly.
+            TypeDefinition list = module.GetType("FivePD.Server.UIModels.MenuModels.MenuListItem");
+            MethodDefinition setOptions = list.Methods.Single(method => method.Name == "set_Options");
+            setOptions.IsAssembly = true;
+            var optionsType = setOptions.Parameters[0].ParameterType;
+            MethodDefinition update = module.GetType("FivePD.Server.Services.MenuService").Methods.Single(method => method.Name == "SetValueOfProperty");
+            MethodReference getName = update.Body.Instructions.Select(instruction => instruction.Operand as MethodReference)
+                .FirstOrDefault(method => method != null && method.Name == "get_Name" && method.DeclaringType.FullName == "System.Reflection.MemberInfo");
+            if (getName == null)
+            {
+                TypeDefinition menus = update.DeclaringType;
+                getName = AllTypes(menus).SelectMany(type => type.Methods).Where(method => method.HasBody)
+                    .SelectMany(method => method.Body.Instructions).Select(instruction => instruction.Operand as MethodReference)
+                    .First(method => method != null && method.Name == "get_Name" && method.DeclaringType.FullName == "System.Reflection.MemberInfo");
+            }
+            var equal = new MethodReference("op_Equality", module.TypeSystem.Boolean, module.TypeSystem.String);
+            equal.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+            equal.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+            ILProcessor il = update.Body.GetILProcessor();
+            Instruction existing = update.Body.Instructions.First();
+            // Fall through into the existing try block; an IL branch may not jump into it.
+            Instruction fallback = il.Create(OpCodes.Nop);
+            Instruction[] direct = {
+                il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Isinst, list), il.Create(OpCodes.Brfalse, fallback),
+                il.Create(OpCodes.Ldarg_3), il.Create(OpCodes.Isinst, optionsType), il.Create(OpCodes.Brfalse, fallback),
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Brfalse, fallback),
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Callvirt, getName), il.Create(OpCodes.Ldstr, "Options"),
+                il.Create(OpCodes.Call, equal), il.Create(OpCodes.Brfalse, fallback),
+                il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Castclass, list),
+                il.Create(OpCodes.Ldarg_3), il.Create(OpCodes.Castclass, optionsType),
+                il.Create(OpCodes.Call, setOptions), il.Create(OpCodes.Ret), fallback
+            };
+            foreach (Instruction instruction in direct) { il.InsertBefore(existing, instruction); }
         }
 
         private static void FixLocalizationLookup(ModuleDefinition module, TypeDefinition values)
@@ -360,12 +400,19 @@ namespace FivePD.EnhancedCompat.Build
             TypeDefinition entityService = module.GetType("FivePD.Server.Services.EntityService");
             MethodDefinition spawn = entityService.Methods.Single(method => method.Name == "SpawnVehicleAsync");
             MethodDefinition clearArea = entityService.Methods.Single(method => method.Name == "ClearArea");
+            if (clearArea.Parameters.Count != 2 || !clearArea.Parameters[1].HasConstant ||
+                !(clearArea.Parameters[1].Constant is float))
+            {
+                throw new InvalidOperationException("The FivePD ClearArea signature changed.");
+            }
             ILProcessor il = ResetBody(spawn);
             Instruction create = il.Create(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Ldarg_S, spawn.Parameters[3]);
             il.Emit(OpCodes.Brfalse_S, create);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_2);
+            // Optional arguments are filled in by the caller, including for rewritten IL.
+            il.Emit(OpCodes.Ldc_R4, (float)clearArea.Parameters[1].Constant);
             il.Emit(OpCodes.Call, clearArea);
             il.Append(create);
             il.Emit(OpCodes.Ldarg_2);
