@@ -11,7 +11,7 @@ Project Goals:
 - Improved performance, stability, and reliability
 - Long-term development and community support
 
-I am currently looking for motivated developers who would like to contribute to the project and help shape the future of FivePD Enhanced. Additionally, I am working on launching what aims to be the first dedicated FivePD 2.0 server for FiveM Enhanced. If you are interested in contributing, testing, or becoming part of the community, feel free to contact me!
+I am currently looking for motivated developers who would like to contribute to the project and help shape the future of FivePD Enhanced. Additionally, I am working on launching what aims to be the first dedicated FivePD 2.0 server for FiveM Enhanced. If you are interested in contributing, testing, becoming part of the community, or help me to create a Server, feel free to contact me!
 
 Discord: @talksickg
 
