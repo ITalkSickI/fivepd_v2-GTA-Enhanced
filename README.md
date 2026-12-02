@@ -1,3 +1,6 @@
+<img width="2172" height="724" alt="9e7c4d79-a726-4538-9ff9-884fa7806537" src="https://github.com/user-attachments/assets/ff4ae59f-c5d5-4111-92e0-ea371733db9e" />
+
+
 FivePD v2.0 – Enhanced
 
 I am currently working as a solo developer to port FivePD 2.0 to FiveM Enhanced. The project is still in early development, with several bugs and missing core features, including traffic stops and other essential gameplay mechanics. My long-term goal is to expand the original FivePD into a complete, standalone law enforcement framework, eliminating the need for external frameworks such as ESX or QBCore.
