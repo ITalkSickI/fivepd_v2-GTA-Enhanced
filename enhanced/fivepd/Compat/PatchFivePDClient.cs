@@ -24,9 +24,10 @@ namespace FivePD.EnhancedCompat.Build
             FixClientStateObservables(module, values);
             UseDictionaryEventPayloads(module);
             FixMenuInput(module, bridge);
-            WaitForMountedNui(module);
+            WaitForMountedNui(module, bridge);
             RegisterNetworkReplyBeforeSending(module);
             FixClientDisposal(module, bridge);
+            FixGameplayClient(module, bridge);
             module.AssemblyReferences.Single(reference => reference.Name == "Newtonsoft.Json")
                 .Version = new Version(13, 0, 0, 0);
             module.AssemblyReferences.Remove(
@@ -237,7 +238,88 @@ namespace FivePD.EnhancedCompat.Build
             }
         }
 
-        private static void WaitForMountedNui(ModuleDefinition module)
+        private static void FixGameplayClient(ModuleDefinition module, TypeDefinition bridge)
+        {
+            TypeDefinition entities = module.GetType("FivePD.Client.Services.EntityService");
+            var nearest = entities.Methods.Single(method => method.Name == "GetClosestEntityToPlayer");
+            Instruction boxedId = nearest.Body.Instructions.Single(instruction => instruction.OpCode == OpCodes.Box);
+            boxedId.OpCode = OpCodes.Call;
+            boxedId.Operand = ImportBridgeMethod(module, bridge, "FormatNetworkId");
+
+            TypeDefinition controls = module.GetType("FivePD.Client.Services.ControlService");
+            MethodDefinition registration = controls.Methods.Single(method =>
+                method.Name == "InternalRegisterKeybind" && method.Parameters.Count == 6);
+            foreach (Instruction call in registration.Body.Instructions.Where(instruction =>
+                Calls(instruction, "CitizenFX.Core.Native.API", "RegisterCommand")).ToArray())
+            {
+                Instruction convert = call.Previous.Previous;
+                if (!Calls(convert, "CitizenFX.Core.Native.InputArgument", "op_Implicit"))
+                {
+                    throw new InvalidOperationException("The FivePD control registration layout changed.");
+                }
+                convert.OpCode = OpCodes.Nop;
+                convert.Operand = null;
+                call.Operand = ImportBridgeMethod(module, bridge, "RegisterGameplayCommand");
+            }
+            foreach (Instruction cancel in controls.NestedTypes.SelectMany(type => type.Methods)
+                .Where(method => method.HasBody && method.Name.StartsWith("<InternalRegisterKeybind>b__", StringComparison.Ordinal))
+                .SelectMany(method => method.Body.Instructions)
+                .Where(instruction => Calls(instruction, "CitizenFX.Core.Native.API", "CancelEvent")))
+            {
+                cancel.OpCode = OpCodes.Nop;
+                cancel.Operand = null;
+            }
+
+            TypeDefinition interaction = module.GetType("FivePD.Client.Services.InteractionService");
+            MethodDefinition alert = interaction.Methods.Single(method => method.Name == "TryAlertVehicle");
+            Instruction[] searches = alert.Body.Instructions.Where(instruction =>
+                Calls(instruction, "CitizenFX.Core.World", "GetAllVehicles")).ToArray();
+            if (searches.Length != 2)
+            {
+                throw new InvalidOperationException("The FivePD pursuit target layout changed.");
+            }
+            searches[1].Operand = ImportBridgeMethod(module, bridge, "TrafficVehicles");
+
+            TypeDefinition vehicles = module.GetType("FivePD.Client.Services.VehicleService");
+            MethodDefinition generate = vehicles.Methods.Single(method => method.Name == "GenerateVehicle");
+            foreach (Instruction read in generate.Body.Instructions.Where(instruction =>
+                Calls(instruction, "CitizenFX.Core.Vehicle", "get_Occupants")))
+            {
+                read.OpCode = OpCodes.Call;
+                read.Operand = ImportBridgeMethod(module, bridge, "VehicleOccupants");
+            }
+
+            TypeDefinition cfx = module.GetType("FivePD.Client.Services.CfxService");
+            Instruction cuff = AllTypes(cfx).SelectMany(type => type.Methods).Where(method => method.HasBody)
+                .SelectMany(method => method.Body.Instructions).Single(instruction =>
+                    Calls(instruction, "CitizenFX.Core.Native.API", "SetEnableHandcuffs"));
+            cuff.Operand = ImportBridgeMethod(module, bridge, "ApplyHandcuffs");
+
+            TypeDefinition location = module.GetType("FivePD.Client.Services.LocationService");
+            MethodDefinition update = location.Methods.Single(method => method.Name == "OnLocationUpdate");
+            MethodReference setter = (MethodReference)update.Body.Instructions.Single(instruction =>
+                Calls(instruction, location.FullName, "set_Locations")).Operand;
+            MethodDefinition constructor = location.Methods.Single(method => method.IsConstructor);
+            var listCtor = new MethodReference(".ctor", module.TypeSystem.Void, setter.Parameters[0].ParameterType)
+                { HasThis = true };
+            var locIl = constructor.Body.GetILProcessor();
+            Instruction end = constructor.Body.Instructions.Last();
+            locIl.InsertBefore(end, locIl.Create(OpCodes.Ldarg_0));
+            locIl.InsertBefore(end, locIl.Create(OpCodes.Newobj, listCtor));
+            locIl.InsertBefore(end, locIl.Create(OpCodes.Call, setter));
+            locIl = update.Body.GetILProcessor();
+            end = update.Body.Instructions.Last();
+            locIl.InsertBefore(end, locIl.Create(OpCodes.Ldarg_1));
+            locIl.InsertBefore(end, locIl.Create(OpCodes.Call, ImportBridgeMethod(module, bridge, "SetLocationHints")));
+
+            TypeDefinition markers = module.GetType("FivePD.Client.Services.MarkerService");
+            MethodDefinition draw = markers.Methods.Single(method => method.Name == "DrawMarkersAsync");
+            ILProcessor markerIl = draw.Body.GetILProcessor();
+            markerIl.InsertBefore(draw.Body.Instructions.First(), markerIl.Create(OpCodes.Call,
+                ImportBridgeMethod(module, bridge, "ShowLocationHint")));
+        }
+
+        private static void WaitForMountedNui(ModuleDefinition module, TypeDefinition bridge)
         {
             TypeDefinition ui = module.GetType("FivePD.Client.Services.UIManagerService");
             MethodDefinition init = ui.Methods.Single(method => method.Name == "OnInit");
@@ -274,6 +356,9 @@ namespace FivePD.EnhancedCompat.Build
             }
             MethodReference reply = (MethodReference)probe.Body.Instructions.Single(instruction =>
                 Calls(instruction, "CitizenFX.Core.CallbackDelegate", "Invoke")).Operand;
+            mountedIl.Emit(OpCodes.Ldarg_0);
+            mountedIl.Emit(OpCodes.Ldfld, ui.Fields.Single(field => field.Name == "_serverBootstrapped"));
+            mountedIl.Emit(OpCodes.Call, ImportBridgeMethod(module, bridge, "ReplayNuiBootstrap"));
             mountedIl.Emit(OpCodes.Ldarg_2);
             mountedIl.Emit(OpCodes.Ldc_I4_1);
             mountedIl.Emit(OpCodes.Newarr, module.TypeSystem.Object);
@@ -295,6 +380,30 @@ namespace FivePD.EnhancedCompat.Build
             initIl.InsertBefore(done, initIl.Create(OpCodes.Ldftn, mounted));
             initIl.InsertBefore(done, initIl.Create(OpCodes.Newobj, callbackConstructor));
             initIl.InsertBefore(done, initIl.Create(OpCodes.Call, (MethodReference)register.Operand));
+
+            var reopen = new MethodDefinition("ToggleWelcomeFromCommand",
+                MethodAttributes.Private | MethodAttributes.HideBySig, module.TypeSystem.Void) { HasThis = true };
+            ui.Methods.Add(reopen);
+            ILProcessor reopenIl = reopen.Body.GetILProcessor();
+            Instruction end = reopenIl.Create(OpCodes.Ret);
+            reopenIl.Emit(OpCodes.Ldarg_0);
+            reopenIl.Emit(OpCodes.Ldfld, uiReady);
+            reopenIl.Emit(OpCodes.Brfalse_S, end);
+            reopenIl.Emit(OpCodes.Ldarg_0);
+            reopenIl.Emit(OpCodes.Ldstr, "fivepd:ui:view:welcomeModal");
+            reopenIl.Emit(OpCodes.Ldstr, string.Empty);
+            reopenIl.Emit(OpCodes.Call, ui.Methods.Single(method => method.Name == "ToggleView"));
+            reopenIl.Append(end);
+            var actionConstructor = new MethodReference(".ctor", module.TypeSystem.Void,
+                module.ImportReference(typeof(Action))) { HasThis = true };
+            actionConstructor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            actionConstructor.Parameters.Add(new ParameterDefinition(module.TypeSystem.IntPtr));
+            initIl.InsertBefore(done, initIl.Create(OpCodes.Ldstr, "fivepd_welcome"));
+            initIl.InsertBefore(done, initIl.Create(OpCodes.Ldarg_0));
+            initIl.InsertBefore(done, initIl.Create(OpCodes.Ldftn, reopen));
+            initIl.InsertBefore(done, initIl.Create(OpCodes.Newobj, actionConstructor));
+            initIl.InsertBefore(done, initIl.Create(OpCodes.Ldc_I4_0));
+            initIl.InsertBefore(done, initIl.Create(OpCodes.Call, ImportBridgeMethod(module, bridge, "RegisterGameplayCommand")));
         }
 
         private static void FixClientDisposal(ModuleDefinition module, TypeDefinition bridge)

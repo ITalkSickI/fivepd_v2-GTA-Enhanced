@@ -7,6 +7,11 @@ using System.Reflection;
 using System.Text;
 using CitizenFX.Core;
 using CitizenFX.Core.Native;
+using FivePD.Server.EntityWrappers;
+using FivePD.Server.EntityWrappers.PedWrapper;
+using FivePD.Server.EntityWrappers.VehicleWrapper;
+using FivePD.Server.Interfaces;
+using FivePD.Server.Interfaces.TrafficStopInterfaces;
 using FivePD.Server.Models;
 using FivePD.Server.Services.VariableData;
 using Newtonsoft.Json;
@@ -33,7 +38,124 @@ namespace FivePD.EnhancedCompat
 
         public static void SetReplicatedState(StateBag state, string key, object value)
         {
-            state.Set(key, value, true);
+            if (state != null)
+            {
+                state.Set(key, value, true);
+            }
+        }
+
+        public static void InitializeReplicatedState(StateBag state, string key, object value)
+        {
+            if (state != null && value != null && (object)state.Get(key) == null)
+            {
+                state.Set(key, value, true);
+            }
+        }
+
+        public sealed class VehicleAlert
+        {
+            public int VehicleNetworkId { get; set; }
+            public int DriverPedNetworkId { get; set; }
+            public bool CreateTrafficStopInstance { get; set; }
+        }
+
+        public static void HandleVehicleAlert(Player player, string json, IPedStorageService peds,
+            IVehicleStorageService vehicles, ITrafficStopService trafficStops, IPedBehaviorService behavior)
+        {
+            if (player == null || string.IsNullOrEmpty(json) || json.Length > 8192)
+            {
+                return;
+            }
+
+            VehicleAlert request;
+            try
+            {
+                request = JsonConvert.DeserializeObject<VehicleAlert>(json);
+            }
+            catch (JsonException)
+            {
+                return;
+            }
+
+            if (request == null || request.VehicleNetworkId <= 0 || request.DriverPedNetworkId <= 0)
+            {
+                return;
+            }
+
+            Ped officer = player.Character;
+            var fPlayer = FPlayer.FromPlayer(player);
+            if (officer == null || officer.Handle == 0 || fPlayer == null || !fPlayer.IsOnDuty || fPlayer.Unit == null)
+            {
+                return;
+            }
+
+            var vehicle = Entity.FromNetworkId(request.VehicleNetworkId) as Vehicle;
+            var driver = Entity.FromNetworkId(request.DriverPedNetworkId) as Ped;
+            if (vehicle == null || driver == null || !API.DoesEntityExist(vehicle.Handle) ||
+                !API.DoesEntityExist(driver.Handle) || API.IsPedAPlayer(driver.Handle) ||
+                API.GetPedInVehicleSeat(vehicle.Handle, -1) != driver.Handle ||
+                API.GetEntityRoutingBucket(officer.Handle) != API.GetEntityRoutingBucket(vehicle.Handle) ||
+                vehicle.Position.DistanceToSquared(officer.Position) > 1600f)
+            {
+                return;
+            }
+
+            var fVehicle = vehicles.TryGetVehicle(vehicle.NetworkId);
+            var fDriver = peds.TryGetPed(driver.NetworkId);
+            if (fVehicle == null || fDriver == null || fVehicle.Stopped.Value || fDriver.Properties.IsDead)
+            {
+                return;
+            }
+
+            if (request.CreateTrafficStopInstance && fPlayer.Unit.TrafficStop == null && fPlayer.Unit.Callout == null &&
+                trafficStops.GenerateTrafficStop(fPlayer.Unit, fVehicle) == null)
+            {
+                return;
+            }
+
+            fVehicle.Stopped.Value = true;
+            behavior.StartBehavior(fPlayer, fDriver);
+        }
+
+        public static int ParseNetworkId(string text)
+        {
+            int id;
+            return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0 ? id : -1;
+        }
+
+        public static bool InvalidNetworkId(string text, string sentinel)
+        {
+            return ParseNetworkId(text) <= 0;
+        }
+
+        public static int? AreaDepartmentId(int departmentId)
+        {
+            return departmentId;
+        }
+
+        public static DepartmentAreaCoordinate InDepartmentArea(DepartmentAreaCoordinate coordinate, int departmentId)
+        {
+            return coordinate != null && coordinate.DepartmentId == departmentId ? coordinate : null;
+        }
+
+        public static bool HasPedData(ConcurrentDictionary<int, FPed> peds, int networkId)
+        {
+            FPed existing;
+            return peds.TryGetValue(networkId, out existing) && (existing.HasGeneratedData.Value ||
+                (existing.GetUnderlyingPed != null && API.IsPedAPlayer(existing.GetUnderlyingPed.Handle)));
+        }
+
+        public static bool HasVehicleData(ConcurrentDictionary<int, FVehicle> vehicles, int networkId)
+        {
+            FVehicle existing;
+            return vehicles.TryGetValue(networkId, out existing) && existing.HasGeneratedData.Value;
+        }
+
+        public static string GetFeedbackWebhook()
+        {
+            var endpoint = API.GetConvar("fivepd_feedbackWebhook", string.Empty);
+            return endpoint.StartsWith("https://discord.com/api/webhooks/", StringComparison.Ordinal)
+                ? endpoint : string.Empty;
         }
 
         public static void DeleteEntities(object entities)
@@ -71,13 +193,6 @@ namespace FivePD.EnhancedCompat
             JObject feedback = JObject.Parse(request);
             return "\n**" + feedback["Name"] + "**\n" + feedback["Message"] +
                 "\n\n*NUI*\n```" + JsonConvert.SerializeObject(feedback["NuiErrors"]) + "```";
-        }
-
-        public static string GetFeedbackWebhook()
-        {
-            string endpoint = API.GetConvar("fivepd_feedbackWebhook", string.Empty);
-            return endpoint.StartsWith("https://discord.com/api/webhooks/", StringComparison.OrdinalIgnoreCase)
-                ? endpoint : string.Empty;
         }
 
         public static bool IsClientConfigPath(string path)

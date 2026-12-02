@@ -3,7 +3,7 @@ game 'gta5'
 
 author 'FivePD'
 description 'FivePD 2.0 with GTA V Enhanced compatibility fixes'
-version '2.0.0-enhanced.13'
+version '2.0.0-enhanced.14'
 
 ui_page 'Libraries/FivePD.Nui/index.html'
 client_script 'Libraries/FivePD.Client/FivePD.Client.net.dll'

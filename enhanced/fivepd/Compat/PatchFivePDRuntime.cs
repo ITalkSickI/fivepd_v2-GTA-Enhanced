@@ -20,6 +20,8 @@ namespace FivePD.EnhancedCompat.Build
             FixEntityCleanup(module, bridge);
             FixVehicleSpawning(module, bridgeModule);
             FixFeedback(module, bridge);
+            FixGameplayServer(module, bridge);
+            FixDepartmentAreaPoints(module, bridge);
             module.AssemblyReferences.Remove(
                 module.AssemblyReferences.Single(reference => reference.Name == "Microsoft.CSharp"));
         }
@@ -36,7 +38,9 @@ namespace FivePD.EnhancedCompat.Build
 
         private static void FixServerStateObservables(ModuleDefinition module, TypeDefinition bridge, TypeDefinition values)
         {
+            TypeDefinition observable = module.GetType("FivePD.Common.Models.FStateBagObservable`1");
             MethodReference setter = ImportBridgeMethod(module, bridge, "SetReplicatedState");
+            MethodReference initializer = ImportBridgeMethod(module, bridge, "InitializeReplicatedState");
             foreach (MethodDefinition method in module.Types.SelectMany(AllTypes).SelectMany(type => type.Methods))
             {
                 if (!method.HasBody)
@@ -47,11 +51,10 @@ namespace FivePD.EnhancedCompat.Build
                     Calls(instruction, "CitizenFX.Core.StateBag", "set_Item")))
                 {
                     instruction.OpCode = OpCodes.Call;
-                    instruction.Operand = setter;
+                    instruction.Operand = method.DeclaringType == observable && method.IsConstructor ? initializer : setter;
                 }
             }
 
-            TypeDefinition observable = module.GetType("FivePD.Common.Models.FStateBagObservable`1");
             MethodDefinition getter = observable.Methods.Single(method => method.Name == "get_Value");
             FieldReference state = getter.Body.Instructions.Select(instruction => instruction.Operand as FieldReference)
                 .First(field => field != null && field.Name == "_stateBag");
@@ -69,6 +72,156 @@ namespace FivePD.EnhancedCompat.Build
             il.Emit(OpCodes.Ldloc, fallback);
             il.Emit(OpCodes.Call, CloseClientMethod(ImportBridgeMethod(module, values, "ReadState"), valueType));
             il.Emit(OpCodes.Ret);
+        }
+
+        private static void FixGameplayServer(ModuleDefinition module, TypeDefinition bridge)
+        {
+            TypeDefinition interaction = module.GetType("FivePD.Server.Services.InteractionService");
+            MethodDefinition traffic = interaction.Methods.Single(method => method.Name == "OnVehicleAlerted");
+            ILProcessor il = ResetBody(traffic);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            foreach (string field in new[] { "_pedStorageService", "_vehicleStorageService", "_trafficStopService", "_pedBehaviorService" })
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, interaction.Fields.Single(item => item.Name == field));
+            }
+            il.Emit(OpCodes.Call, ImportBridgeMethod(module, bridge, "HandleVehicleAlert"));
+            il.Emit(OpCodes.Ret);
+
+            // These deprecated calls are not needed for a nearby interaction and can abort NPC AI on Enhanced.
+            TypeDefinition behavior = module.GetType("FivePD.Server.Services.PedBehaviorService");
+            Instruction[] culling = AllTypes(behavior).SelectMany(type => type.Methods).Where(method => method.HasBody)
+                .SelectMany(method => method.Body.Instructions).Where(instruction =>
+                    Calls(instruction, "CitizenFX.Core.Native.API", "SetEntityDistanceCullingRadius")).ToArray();
+            if (culling.Length != 2)
+            {
+                throw new InvalidOperationException("The FivePD ped culling layout changed.");
+            }
+            foreach (Instruction call in culling)
+            {
+                Instruction load = call.Previous.Previous.Previous.Previous;
+                int count = load.OpCode == OpCodes.Ldfld ? 6 : 5;
+                if (call.Previous.OpCode != OpCodes.Ldc_R4 ||
+                    !Calls(call.Previous.Previous, "CitizenFX.Core.PoolObject", "get_Handle"))
+                {
+                    throw new InvalidOperationException("The FivePD ped culling arguments changed.");
+                }
+                Instruction current = call;
+                for (int i = 0; i < count; i++)
+                {
+                    current.OpCode = OpCodes.Nop;
+                    current.Operand = null;
+                    current = current.Previous;
+                }
+            }
+
+            TypeDefinition entity = module.GetType("FivePD.Server.Services.EntityService");
+            MethodDefinition target = entity.NestedTypes.Single(type =>
+                type.Name.StartsWith("<GetClosestEntityToPlayerAsync>d__", StringComparison.Ordinal))
+                .Methods.Single(method => method.Name == "MoveNext");
+            foreach (Instruction call in target.Body.Instructions.Where(instruction => Calls(instruction, "System.Int32", "Parse")))
+            {
+                call.Operand = ImportBridgeMethod(module, bridge, "ParseNetworkId");
+            }
+            Instruction sentinel = target.Body.Instructions.Single(instruction =>
+                instruction.OpCode == OpCodes.Ldstr && (string)instruction.Operand == "-1");
+            sentinel.Next.Operand = ImportBridgeMethod(module, bridge, "InvalidNetworkId");
+
+            RedirectEntityDataGuard(module, bridge, "PedService", "GeneratePed", "HasPedData");
+            RedirectEntityDataGuard(module, bridge, "VehicleService", "GenerateVehicle", "HasVehicleData");
+
+            // The first connection phase only asks for the server status. The second runs after the
+            // client has installed its marker and location handlers and is ready to consume the snapshot.
+            TypeDefinition locations = module.GetType("FivePD.Server.Services.LocationService");
+            MethodDefinition locationInit = locations.Methods.Single(method => method.Name.EndsWith(".OnInit", StringComparison.Ordinal));
+            MethodDefinition onConnect = locations.Methods.Single(method => method.Name == "OnPlayerConnected");
+            onConnect.Parameters.Add(new ParameterDefinition("bootstrapProbe", ParameterAttributes.None, module.TypeSystem.Boolean));
+            var oldDelegate = (MethodReference)locationInit.Body.Instructions.Single(instruction =>
+                instruction.OpCode == OpCodes.Ldftn && instruction.Operand == onConnect).Next.Operand;
+            var connectionAction = new GenericInstanceType(module.ImportReference(typeof(Action<,>)));
+            connectionAction.GenericArguments.Add(onConnect.Parameters[0].ParameterType);
+            connectionAction.GenericArguments.Add(module.TypeSystem.Boolean);
+            var newDelegate = new MethodReference(".ctor", module.TypeSystem.Void, connectionAction) { HasThis = true };
+            foreach (ParameterDefinition parameter in oldDelegate.Parameters)
+            {
+                newDelegate.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
+            }
+            locationInit.Body.Instructions.Single(instruction =>
+                instruction.OpCode == OpCodes.Ldftn && instruction.Operand == onConnect).Next.Operand = newDelegate;
+            ILProcessor connectionIl = onConnect.Body.GetILProcessor();
+            Instruction first = onConnect.Body.Instructions.First();
+            connectionIl.InsertBefore(first, connectionIl.Create(OpCodes.Ldarg_2));
+            connectionIl.InsertBefore(first, connectionIl.Create(OpCodes.Brtrue_S, onConnect.Body.Instructions.Last()));
+            Instruction cached = locationInit.Body.Instructions.Single(instruction =>
+                instruction.OpCode == OpCodes.Stfld && ((FieldReference)instruction.Operand).Name == "_cachedLocations");
+            locationInit.Body.ExceptionHandlers.Clear();
+            RemoveUntil(locationInit.Body.GetILProcessor(), cached.Next, locationInit.Body.Instructions.Last());
+        }
+
+        private static void RedirectEntityDataGuard(ModuleDefinition module, TypeDefinition bridge,
+            string service, string generator, string guard)
+        {
+            TypeDefinition type = module.GetType("FivePD.Server.Services." + service);
+            MethodDefinition generate = type.Methods.Single(method => method.Name == generator);
+            Instruction has = generate.Body.Instructions.Single(instruction =>
+            {
+                var call = instruction.Operand as MethodReference;
+                return call != null && call.Name == "ContainsKey" &&
+                    call.DeclaringType.Name == "ConcurrentDictionary`2";
+            });
+            has.OpCode = OpCodes.Call;
+            has.Operand = ImportBridgeMethod(module, bridge, guard);
+        }
+
+        private static void FixDepartmentAreaPoints(ModuleDefinition module, TypeDefinition bridge)
+        {
+            const string departmentType = "FivePD.Server.Services.DepartmentService";
+            TypeDefinition type = module.GetType(departmentType);
+            MethodDefinition update = type.Methods.Single(method => method.Name == "UpdateAreasUI");
+            const string areaType = "FivePD.Server.Models.Requests.UpdateDepartmentAreasRequest/Area";
+            const string pointType = "FivePD.Server.Models.DepartmentAreaCoordinate";
+            Instruction areaId = update.Body.Instructions.First(instruction => Calls(instruction, areaType, "get_DepartmentId"));
+            Instruction pointId = update.Body.Instructions.Single(instruction => Calls(instruction, pointType, "get_DepartmentId"));
+            Instruction loadArea = areaId.Previous;
+            Instruction readPoint = pointId.Previous;
+            if (loadArea.OpCode != OpCodes.Ldloca_S || readPoint.OpCode != OpCodes.Ldfld)
+            {
+                throw new InvalidOperationException("The FivePD department area layout changed.");
+            }
+            // New points only carry X, Y and Id; the department id belongs to the enclosing area.
+            readPoint.Previous.OpCode = OpCodes.Ldloca;
+            readPoint.Previous.Operand = loadArea.Operand;
+            readPoint.OpCode = OpCodes.Call;
+            readPoint.Operand = areaId.Operand;
+            pointId.OpCode = OpCodes.Call;
+            pointId.Operand = ImportBridgeMethod(module, bridge, "AreaDepartmentId");
+
+            Instruction findPoint = update.Body.Instructions.Single(instruction =>
+                instruction.Operand is MethodReference && ((MethodReference)instruction.Operand).Name == "FindById");
+            Instruction storePoint = findPoint.Next;
+            var il = update.Body.GetILProcessor();
+            il.InsertBefore(storePoint, il.Create(OpCodes.Ldloca, (VariableDefinition)loadArea.Operand));
+            il.InsertBefore(storePoint, il.Create(OpCodes.Call, (MethodReference)areaId.Operand));
+            il.InsertBefore(storePoint, il.Create(OpCodes.Call, ImportBridgeMethod(module, bridge, "InDepartmentArea")));
+
+            // Added instructions may push an existing short branch outside its signed-byte range.
+            foreach (Instruction instruction in update.Body.Instructions)
+            {
+                switch (instruction.OpCode.Code)
+                {
+                    case Code.Br_S: instruction.OpCode = OpCodes.Br; break;
+                    case Code.Brfalse_S: instruction.OpCode = OpCodes.Brfalse; break;
+                    case Code.Brtrue_S: instruction.OpCode = OpCodes.Brtrue; break;
+                    case Code.Bne_Un_S: instruction.OpCode = OpCodes.Bne_Un; break;
+                    case Code.Beq_S: instruction.OpCode = OpCodes.Beq; break;
+                    case Code.Leave_S: instruction.OpCode = OpCodes.Leave; break;
+                }
+                if (instruction.OpCode.OperandType == OperandType.ShortInlineBrTarget)
+                {
+                    throw new InvalidOperationException("Unsupported short branch in department area patch.");
+                }
+            }
         }
 
         private static void FixDismissCallout(ModuleDefinition module, TypeDefinition bridge)
@@ -263,11 +416,11 @@ namespace FivePD.EnhancedCompat.Build
             deserialize.Operand = ImportBridgeMethod(module, bridge, "FormatFeedback");
             RemoveUntil(il, deserialize.Next, buildPayload);
 
-            Instruction endpoint = send.Body.Instructions.Single(instruction =>
-                instruction.OpCode == OpCodes.Ldstr && ((string)instruction.Operand).StartsWith(
-                    "https://discord.com/api/webhooks/", StringComparison.Ordinal));
-            endpoint.OpCode = OpCodes.Call;
-            endpoint.Operand = ImportBridgeMethod(module, bridge, "GetFeedbackWebhook");
+            // Do not embed an upstream feedback credential in a redistributed build.
+            Instruction webhook = send.Body.Instructions.Single(instruction => instruction.OpCode == OpCodes.Ldstr &&
+                ((string)instruction.Operand).StartsWith("https://discord.com/api/webhooks/", StringComparison.Ordinal));
+            webhook.OpCode = OpCodes.Call;
+            webhook.Operand = ImportBridgeMethod(module, bridge, "GetFeedbackWebhook");
         }
 
         private static bool Calls(Instruction instruction, string type, string name)

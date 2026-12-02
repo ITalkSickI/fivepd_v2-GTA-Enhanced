@@ -57,12 +57,24 @@ Server. Das Verzeichnis muss weiterhin `fivepd` heißen.
 - Die Oberfläche meldet die Bereitschaft ihrer Nachrichtenempfänger vor
   der Anzeige des Willkommensfensters. Menüaktionen senden JSON-Objekte.
   Der Fahrzeug-Spawner prüft die Auswahl und begrenzt die Wartezeit.
+- Nach dem Start der Oberfläche liefert FivePD die Startmeldung bei Bedarf
+  erneut. Das Willkommensfenster lässt sich mit `fivepd_welcome` in der
+  F8-Konsole erneut öffnen, ohne den gespeicherten Status zurückzusetzen.
+- Standortdaten werden nach der Client-Initialisierung gesendet. An
+  eingetragenen MDT-, Fahrzeug- und Ausrüstungspunkten zeigt FivePD die
+  passende Standardtaste an. Bestehende Dienst- und Department-Regeln gelten.
+  Neue Kartenpunkte erben beim Speichern die ID ihres Departments.
+- NPC-Auswahl sendet Netzwerk-IDs im von FivePD erwarteten Format. Die
+  Handschellenaktion setzt beim zuständigen Client auch eine Fesselpose.
+- Traffic Stops wählen ein besetztes NPC-Fahrzeug vor dem Streifenwagen.
+  Der Server prüft Fahrer, Fahrzeug und Dienststatus vor dem Setzen des
+  Stop-Status. Neue NPC-Wrapper überschreiben keinen vorhandenen Stop-Status.
 
 ## Installation
 
 Die aktiven Server-Assemblies liegen unter `Libraries/FivePD.Server.Enhanced`.
 Bei einem Update den alten Resource-Ordner außerhalb von `resources` sichern
-und Version `2.0.0-enhanced.13` in einen neuen Ordner `fivepd` entpacken.
+und Version `2.0.0-enhanced.14` in einen neuen Ordner `fivepd` entpacken.
 Enhanced bezieht `CitizenFX.Core.Server` und `System.Numerics.Vectors` aus
 seinem Serverartefakt. Alte Referenzen bleiben im Quellpaket unter
 `Compat/References` und `Compat/Legacy`.
@@ -82,6 +94,25 @@ seinem Serverartefakt. Alte Referenzen bleiben im Quellpaket unter
    - `Found 1 manifest-declared addons` bei Verwendung des mitgelieferten Add-ons
    - `[FivePD:Enhanced] Player lifetime compatibility enabled.`
    - `FivePD bootstrapping has completed`
+
+## Im Spiel prüfen
+
+1. Mit einem neuen FivePD-Profil beitreten und auf das Willkommensfenster
+   achten. Bei einem Profil, das es schon geschlossen hat, `fivepd_welcome`
+   in F8 eingeben. FivePD 2.0 enthält keinen Editor für das Aussehen der Figur.
+2. Im MDT unter **Settings → Locations** einen Punkt mit dem gewünschten Typ
+   setzen. Vor Ort gelten standardmäßig `B` für MDT, `F10` für Fahrzeuge und
+   `F11` für Ausrüstung. Departments auf der Karte definieren Einsatzgebiete
+   und keine Fahrzeug- oder Ausrüstungspunkte. Zum Test des Einsatzgebiets
+   Punkte auf der Department-Karte setzen, speichern und die Seite neu öffnen.
+   Für die Menütests zuerst
+   einem Department beitreten und `On Duty` gehen. Fahrzeuge und Loadouts
+   müssen im MDT hinterlegt sein.
+3. Zu Fuß nahe einem freien NPC `E` halten. Sobald der NPC angehalten hat,
+   `X` drücken und **Detain / Release** wählen. Erneut wählen, um zu lösen.
+4. Im als Polizeifahrzeug konfigurierten Modell hinter ein fahrendes
+   NPC-Fahrzeug fahren. Linke Umschalttaste etwa eine halbe Sekunde halten.
+   Je nach konfigurierter Wahrscheinlichkeit kann der NPC auch fliehen.
 
 ## MariaDB prüfen
 

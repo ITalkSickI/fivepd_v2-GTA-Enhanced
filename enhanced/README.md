@@ -1,10 +1,10 @@
 # FivePD für GTA V Enhanced
 
-Der Ordner [`fivepd`](fivepd/) enthält den Stand `2.0.0-enhanced.13` als installierbare FiveM-Ressource. Die Kompatibilitätspatches und ihre Build-Eingaben liegen unter [`fivepd/Compat`](fivepd/Compat/). Der ursprüngliche Quellcode liegt weiterhin im Verzeichnis [`src`](../src/).
+Der Ordner [`fivepd`](fivepd/) enthält den Stand `2.0.0-enhanced.14` als installierbare FiveM-Ressource. Die Kompatibilitätspatches und ihre Build-Eingaben liegen unter [`fivepd/Compat`](fivepd/Compat/). Der ursprüngliche Quellcode liegt weiterhin im Verzeichnis [`src`](../src/).
 
 ## Installieren
 
-Kopiere den Ordner `fivepd` in das Ressourcenverzeichnis deines Enhanced-FXServers. Übernimm bei einem Update deine bisherige `Config` und `eula.txt`. Richte für eine Neuinstallation eine MySQL- oder MariaDB-Verbindung in der Kopie von `Config/general.yaml` auf dem Server ein. Weitere Details stehen in der [Installationsanleitung](fivepd/ENHANCED.md).
+Kopiere den Ordner `fivepd` in das Ressourcenverzeichnis deines Enhanced-FXServers. Übernimm bei einem Update deine bisherige `Config` und `eula.txt`. Richte für eine Neuinstallation eine MySQL- oder MariaDB-Verbindung in der Kopie von `Config/general.yaml` auf dem Server ein und bestätige dort nach dem Lesen die EULA. Die [Installationsanleitung](fivepd/ENHANCED.md) enthält auch Schritte zum Testen von Willkommensfenster, Standortpunkten, Handschellen und Traffic Stops.
 
 Für den optionalen Feedback-Versand kann der Serverbetreiber einen eigenen Discord-Webhook über die serverseitige ConVar `fivepd_feedbackWebhook` setzen. Diese Einstellung gehört in die private Serverkonfiguration.
 
@@ -25,4 +25,5 @@ Starte im lokalen Verzeichnis `enhanced/fivepd` den Build.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Compat\build.ps1
+powershell -ExecutionPolicy Bypass -File .\Compat\Test-GameplayBuild.ps1
 ```
