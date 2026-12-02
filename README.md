@@ -1,23 +1,28 @@
-# FivePD v2.0
-
-[Download and build the GTA V Enhanced resource](enhanced/README.md).
+<img width="2172" height="724" alt="9e7c4d79-a726-4538-9ff9-884fa7806537" src="https://github.com/user-attachments/assets/ff4ae59f-c5d5-4111-92e0-ea371733db9e" />
 
 
-> Development has officially ceased.
-> This repository is maintained as an archive. The code is provided "as-is" for the community to fork and maintain independently. No further updates, support, or bug fixes will be provided.
 
-> The commit history has been rewritten to remove sensitive data and standardize authorship.
+FivePD v2.0 – Enhanced
+
+I am currently working as a solo developer to port FivePD 2.0 to FiveM Enhanced. The project is still in early development, with several bugs and missing core features, including traffic stops and other essential gameplay mechanics. My long-term goal is to expand the original FivePD into a complete, standalone law enforcement framework, eliminating the need for external frameworks such as ESX or QBCore.
+
+Project Goals:
+
+- Full compatibility with FiveM Enhanced
+- Restoration and improvement of original FivePD features
+- Implementation of new and realistic law enforcement mechanics
+- A fully standalone framework
+- Improved performance, stability, and reliability
+- Long-term development and community support
+
+I am currently looking for motivated developers who would like to contribute to the project and help shape the future of FivePD Enhanced. Additionally, I am working on launching what aims to be the first dedicated FivePD 2.0 server for FiveM Enhanced. If you are interested in contributing, testing, becoming part of the community, or help me to create a Server, feel free to contact me!
+
+Discord: @talksickg
 
 ## Downloads
 
-### v2.0
+### v2.0 FiveM Legacy Version
 [https://drive.proton.me/urls/P75XQ2P3Q4#X6KjEU8HuXx0](https://drive.proton.me/urls/P75XQ2P3Q4#X6KjEU8HuXx0)
-
-### v1.5.2
-[https://drive.proton.me/urls/FGQEJD9BFG#XsI50bN7KAbx](https://drive.proton.me/urls/GQEJD9BFG#XsI50bN7KAbx)
-
-### v1.5.2 Compatlayer fix
-[https://drive.proton.me/urls/QTAY4PTD2G#VrfUSzKLgyoK](https://drive.proton.me/urls/QTAY4PTD2G#VrfUSzKLgyoK)
 
 ## Development
 
