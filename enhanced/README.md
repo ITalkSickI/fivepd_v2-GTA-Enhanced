@@ -1,6 +1,6 @@
 # FivePD für GTA V Enhanced
 
-Der Ordner [`fivepd`](fivepd/) enthält den Stand `2.0.0-enhanced.14` als installierbare FiveM-Ressource. Die Kompatibilitätspatches und ihre Build-Eingaben liegen unter [`fivepd/Compat`](fivepd/Compat/). Der ursprüngliche Quellcode liegt weiterhin im Verzeichnis [`src`](../src/).
+Der Ordner [`fivepd`](fivepd/) enthält den Stand `2.0.0-enhanced.14` als installierbare FiveM-Ressource. Die Kompatibilitätspatches und ihre Build-Eingaben liegen unter [`fivepd/Compat`](fivepd/Compat/). Der ältere Projektstand bleibt auf dem Branch [`master`](https://github.com/ITalkSickI/fivepd_v2-GTA-Enhanced/tree/master) erhalten.
 
 ## Installieren
 
@@ -10,7 +10,7 @@ Für den optionalen Feedback-Versand kann der Serverbetreiber einen eigenen Disc
 
 ## Kompatibilitätspatches neu bauen
 
-Der Windows-Build verwendet die Original-Assemblies aus dem offiziellen FivePD-2.0-Download, der in der [Projekt-README](../README.md) verlinkt ist. Lege die folgenden Dateien in deiner lokalen Arbeitskopie ab.
+Der Windows-Build verwendet die Original-Assemblies aus dem [offiziellen FivePD-2.0-Download](https://drive.proton.me/urls/P75XQ2P3Q4#X6KjEU8HuXx0). Lege die folgenden Dateien in deiner lokalen Arbeitskopie ab.
 
 | Originaldatei unter `Libraries` | Ziel unter `fivepd/Compat/Legacy` |
 |---|---|

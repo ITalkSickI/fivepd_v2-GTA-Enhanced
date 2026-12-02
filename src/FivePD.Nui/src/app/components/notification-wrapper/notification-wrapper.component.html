@@ -1,6 +1,0 @@
-<div class="absolute bottom-5 right-10 z-[100] pointer-events-none">
-  @for (notification of notifications;track notification) {
-    <app-notification [notification]="$any(notification)"
-                      [exit]="notification.exit"/>
-  }
-</div>

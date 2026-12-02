@@ -1,9 +1,0 @@
-﻿<app-container [rows]="2" [columns]="1">
-  <app-grid [title]="'LABEL.LOADOUT_CONFIG.TYPE.LOADOUT.TITLE' | translate"
-            [data]="loadoutConfigPage$ | async"
-            [buttons]="loadoutConfigButtons"
-            [columns]="loadoutConfigColumns"
-            (onCollationChange)="loadoutConfigCollation$.next($event)"/>
-  <app-loadout-weapons />
-  <app-loadout-weapon-components />
-</app-container>
