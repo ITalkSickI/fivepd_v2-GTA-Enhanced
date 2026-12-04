@@ -1,1 +1,0 @@
-import{h as a,i as c}from"./chunk-QDSIAEKU.js";import{P as i,S as n,a as e}from"./chunk-G4I6ZLFE.js";var f=(()=>{class o{constructor(t){this.modalService=t}open(t,r=new Map){return this.modalService.open(a,e({},t),r)}static{this.\u0275fac=function(r){return new(r||o)(n(c))}}static{this.\u0275prov=i({token:o,factory:o.\u0275fac,providedIn:"root"})}}return o})();export{f as a};
