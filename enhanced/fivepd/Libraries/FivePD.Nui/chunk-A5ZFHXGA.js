@@ -1,1 +1,0 @@
-import{P as n,g as i}from"./chunk-G4I6ZLFE.js";var a=(()=>{class t{constructor(){this._notification$=new i}show(o){this._notification$.next(o)}onShow(){return this._notification$.asObservable()}static{this.\u0275fac=function(r){return new(r||t)}}static{this.\u0275prov=n({token:t,factory:t.\u0275fac,providedIn:"root"})}}return t})();export{a};

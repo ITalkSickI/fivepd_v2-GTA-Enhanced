@@ -1,6 +1,0 @@
-FriendlyName: FivePD Legacy Patrol
-Version: 100
-FriendlyVersion: 1.0.0
-Author: FivePD Enhanced
-Assemblies:
- - FivePD.IA.LegacyPatrol.dll
