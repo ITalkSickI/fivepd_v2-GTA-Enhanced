@@ -72,6 +72,18 @@ local function task(entity, action, extra)
     return true
 end
 
+local pedControlRevision = 0
+
+local function controlPed(session, mode, extra)
+    if (NetworkGetEntityOwner(session.target) or 0) < 1 then return false end
+    pedControlRevision = pedControlRevision + 1
+    Entity(session.target).state:set('fivepd:pedControl', {
+        mode = mode, extra = extra, cuffed = session.cuffed == true, revision = pedControlRevision,
+        officer = NetworkGetNetworkIdFromEntity(GetPlayerPed(session.source))
+    }, true)
+    return true
+end
+
 local function setTrafficPhase(stop, phase, destination)
     trafficRevision = trafficRevision + 1
     stop.phase, stop.destination, stop.stationarySince = phase, destination, nil
@@ -96,7 +108,9 @@ local function release(session)
     local entity = session.target
     custody[entity], session.target, session.cuffed = nil, nil, nil
     if DoesEntityExist(entity) then
-        Entity(entity).state:set('fivepd:cuffed', nil, true)
+        local state = Entity(entity).state
+        state:set('fivepd:pedControl', nil, true)
+        state:set('fivepd:cuffed', nil, true)
         task(entity, 'release', trafficVehicle)
     end
     pd.send(session.source, 'target', false)
@@ -125,6 +139,7 @@ local function leaveDuty(session)
     release(session)
     scenes.finish(session)
     scenes.cancelService(session)
+    scenes.cancelAiBackup(session)
     scenes.clear(session.objects)
     session.spike = nil
     if session.zone then
@@ -297,8 +312,20 @@ function actions.acceptCall(session)
     return success()
 end
 
-function actions.finishCall(session)
-    if not session.call then return failure('Kein Einsatz vorhanden.') end
+function actions.finishCall(session, body)
+    local call = session.call
+    if not call or (body.callId and body.callId ~= call.public.identifier) then return failure('Kein Einsatz vorhanden.') end
+    local parking = call.public.parking
+    if parking and call.public.status == 'Active' then
+        local tow = session.service and session.service.id == 1 and session.service.target == call.parkingVehicle
+        if body.abandon == true then
+            if tow then scenes.cancelService(session) end
+        elseif not parking.citationID then
+            return failure('Stelle zuerst einen Strafzettel aus oder brich den Falschparker-Einsatz ab.')
+        elseif tow then
+            return failure('Warte auf den Abschleppdienst oder bestelle ihn über die Hilfsdienste ab.')
+        end
+    end
     if session.target and assignedEntity(session, session.target) then release(session) end
     scenes.finish(session)
     schedule(session)
@@ -355,10 +382,35 @@ function actions.refill(session)
     return success()
 end
 
+local function pedestrianInRange(session, netId, officer)
+    if GetVehiclePedIsIn(officer, false) ~= 0 then return end
+    local target = nearby(session, netId, 1, 7)
+    if target then return target end
+    local candidate = nearby(session, netId, 1, 96)
+    if not candidate then return end
+
+    -- OneSync can still have the previous position when the client requests a stop.
+    local deadline = GetGameTimer() + 1800
+    repeat
+        Wait(100)
+        if sessions[session.source] ~= session or not session.duty or session.target
+            or GetPlayerPed(session.source) ~= officer or GetPlayerRoutingBucket(session.source) ~= session.bucket
+            or GetEntityHealth(officer) <= 0 or GetVehiclePedIsIn(officer, false) ~= 0
+            or NetworkGetEntityFromNetworkId(tonumber(netId)) ~= candidate then return end
+        target = nearby(session, netId, 1, 7)
+    until target or GetGameTimer() >= deadline
+    return target
+end
+
 function actions.stop(session, body, _, officer)
     if session.target then return failure('Du betreust bereits einen NPC.') end
     local traffic = body.traffic == true
-    local target = nearby(session, body.net, 1, traffic and 32 or 7)
+    local target
+    if traffic then
+        target = nearby(session, body.net, 1, 32)
+    else
+        target = pedestrianInRange(session, body.net, officer)
+    end
     if not target or custody[target] or GetEntityHealth(target) <= 0 or not (ambient(target) or assignedEntity(session, target)) then
         return failure('Kein freier NPC in Reichweite.')
     end
@@ -373,7 +425,7 @@ function actions.stop(session, body, _, officer)
         if not isPatrolCar(patrolCar) then return failure('Verwende einen konfigurierten Streifenwagen.') end
     elseif car ~= 0 then
         return failure('Halte das Fahrzeug zuerst an.')
-    elseif not task(target, 'hold') then
+    elseif (NetworkGetEntityOwner(target) or 0) < 1 then
         return failure('Der NPC ist derzeit nicht erreichbar.')
     end
     local vehicleNet = traffic and NetworkGetNetworkIdFromEntity(car) or nil
@@ -382,6 +434,7 @@ function actions.stop(session, body, _, officer)
         setTrafficPhase(session.traffic, 'brake')
     end
     custody[target], session.target = session, target
+    controlPed(session, 'hold')
     session.female = body.female == true
     local info = person(target, session.bucket, session.female)
     if car ~= 0 then vehicleInfo(car, session.bucket, session.female) end
@@ -460,16 +513,26 @@ end
 
 function actions.interact(session, body, _, ped)
     local target = currentTarget(session, ped, 10)
-    if not target then return failure('Der NPC ist außer Reichweite.') end
+    if not target or (body.net and body.net ~= NetworkGetNetworkIdFromEntity(target)) then
+        return failure('Der NPC ist außer Reichweite.')
+    end
+    if GetEntityHealth(target) <= 0 then return failure('Der NPC reagiert nicht.') end
     if session.traffic and session.traffic.phase ~= 'hold' then return failure('Warte, bis das Fahrzeug steht.') end
     local info = person(target, session.bucket, session.female)
-    if body.action == 'id' then return success(info) end
-    if body.action == 'breath' then return success({ message = 'Atemalkohol: ' .. info.Breath }) end
-    if body.action == 'drug' then return success({ message = 'Drogentest: ' .. info.Drug }) end
+    if body.action == 'id' then
+        task(target, 'emote', 'showId')
+        return success(info)
+    end
+    if body.action == 'breath' or body.action == 'drug' then
+        task(target, 'emote', 'nod')
+        local message = body.action == 'breath' and ('Atemalkohol: ' .. info.Breath) or ('Drogentest: ' .. info.Drug)
+        return success({ message = message })
+    end
     if body.action == 'question' then
         local category = config.questions[pd.int(body.category, 1, #config.questions) or 0]
         local question = category and category.questions[pd.int(body.id, 1, #category.questions) or 0]
         if not question or #question.answers == 0 then return failure('Unbekannte Frage.') end
+        task(target, 'emote', 'talk')
         return success({ message = random(question.answers, '–') })
     end
     if body.action == 'search' then
@@ -492,19 +555,32 @@ function actions.interact(session, body, _, ped)
         end
         return success({ message = info.Found })
     end
+    if body.action == 'hold' then
+        return controlPed(session, 'hold') and success() or failure('Der NPC ist derzeit nicht erreichbar.')
+    end
     if body.action == 'cuff' then
         if GetVehiclePedIsIn(target, false) ~= 0 then return failure('Der NPC muss zuerst aussteigen.') end
+        if GetVehiclePedIsIn(ped, false) ~= 0 or not currentTarget(session, ped, 2.8) then
+            return failure('Geh zum NPC, um die Handschellen zu bedienen.')
+        end
+        if (NetworkGetEntityOwner(target) or 0) < 1 then return failure('Der NPC ist derzeit nicht erreichbar.') end
+        local cuffed = body.cuffed
+        if type(cuffed) ~= 'boolean' then cuffed = not session.cuffed end
+        if cuffed == (session.cuffed == true) then
+            return success({ cuffed = cuffed, unchanged = true, message = cuffed and 'NPC ist bereits gefesselt.' or 'Handschellen sind bereits gelöst.' })
+        end
         local state = Entity(target).state
-        session.cuffed = not session.cuffed
-        state:set('fivepd:cuffed', session.cuffed or nil, true)
-        task(target, session.cuffed and 'cuff' or 'hold')
-        return success({ cuffed = session.cuffed, message = session.cuffed and 'NPC gefesselt.' or 'Handschellen gelöst.' })
+        session.cuffed = cuffed
+        controlPed(session, 'hold')
+        state:set('fivepd:cuffed', cuffed or nil, true)
+        return success({ cuffed = cuffed, message = cuffed and 'NPC gefesselt.' or 'Handschellen gelöst.' })
     end
     if body.action == 'exit' then
-        return task(target, 'exit') and success() or failure('Der NPC ist derzeit nicht erreichbar.')
+        return controlPed(session, 'exit') and success() or failure('Der NPC ist derzeit nicht erreichbar.')
     end
     if body.action == 'follow' then
-        return task(target, 'follow', NetworkGetNetworkIdFromEntity(ped)) and success() or failure('Der NPC ist derzeit nicht erreichbar.')
+        if GetVehiclePedIsIn(target, false) ~= 0 then return failure('Der NPC muss zuerst aussteigen.') end
+        return controlPed(session, 'follow') and success() or failure('Der NPC ist derzeit nicht erreichbar.')
     end
     if body.action == 'seat' then
         local vehicle = nearby(session, body.vehicle, 2, 8)
@@ -513,7 +589,7 @@ function actions.interact(session, body, _, ped)
         end
         local driver = GetPedInVehicleSeat(vehicle, -1)
         if driver ~= 0 and driver ~= ped and IsPedAPlayer(driver) then return failure('Das Fahrzeug ist durch einen anderen Spieler besetzt.') end
-        return task(target, 'seat', body.vehicle) and success() or failure('Der NPC ist derzeit nicht erreichbar.')
+        return controlPed(session, 'seat', body.vehicle) and success() or failure('Der NPC ist derzeit nicht erreichbar.')
     end
     return failure('Unbekannte NPC-Aktion.')
 end
@@ -540,6 +616,51 @@ function actions.plate(session, body)
     local entity = nearby(session, body.net, 2, 40)
     local info = entity and vehicleInfo(entity, session.bucket, body.female == true)
     return info and success(info) or failure('Kein Fahrzeug mit lesbarem Kennzeichen in Reichweite.')
+end
+
+local function parkingTarget(session, body, officer)
+    local call = session.call
+    if not call or not call.public.parking or call.public.status ~= 'Active' or body.callId ~= call.public.identifier then
+        return nil, 'Du hast keinen passenden Falschparker-Einsatz.'
+    end
+    local car = call.parkingVehicle
+    if not car or nearby(session, body.net, 2, 6) ~= car or GetVehiclePedIsIn(officer, false) ~= 0 then
+        return nil, 'Steige aus und gehe zu dem markierten Einsatzfahrzeug.'
+    end
+    if GetPedInVehicleSeat(car, -1) ~= 0 or scenes.hasPlayer(car) or GetEntitySpeed(car) > 0.6 then
+        return nil, 'Das Einsatzfahrzeug muss unbesetzt sein und stillstehen.'
+    end
+    return call, car
+end
+
+function actions.inspectParking(session, body, _, officer)
+    local call, car = parkingTarget(session, body, officer)
+    if not call then return failure(car) end
+    local info = vehicleInfo(car, session.bucket, false)
+    if not info then return failure('Das Kennzeichen ist derzeit nicht lesbar.') end
+    call.public.parking.plate = info.LicensePlate
+    pd.send(session.source, 'call', call.public)
+    return success({ message = ('Kennzeichen %s geprüft.'):format(info.LicensePlate) })
+end
+
+function actions.citeParking(session, body, profile, officer)
+    local call, car = parkingTarget(session, body, officer)
+    if not call then return failure(car) end
+    local parking = call.public.parking
+    if parking.citationID then return failure('Für dieses Fahrzeug wurde bereits ein Strafzettel ausgestellt.') end
+    local info = vehicleInfo(car, session.bucket, false)
+    if not info or info.LicensePlate ~= parking.plate then return failure('Prüfe zuerst das Kennzeichen des Falschparkers.') end
+    local amount = math.min(75, tonumber(config.mdt.maxFine) or 75)
+    local result = pd.mdt.uploadCitation(session, {
+        ticketType = 'vehicle', licensePlate = info.LicensePlate, vehicle = 'Primo',
+        name = 'Unbekannt', address = '', date = os.date('%Y-%m-%d'), time = os.date('%H:%M'),
+        location = call.public.location, amount = amount, violations = { 'Falschparken' },
+        isPoint = false, parkingCallId = call.public.identifier
+    }, profile)
+    if not result.ok then return result end
+    parking.citationID = result.data.citationID
+    pd.send(session.source, 'call', call.public)
+    return success({ message = ('Strafzettel %s im MDT gespeichert.'):format(parking.citationID) })
 end
 
 function actions.jail(session, _, _, ped)
@@ -588,7 +709,7 @@ function actions.spike(session, _, _, ped)
         if #(GetEntityCoords(session.spike) - p) > 5 then return failure('Kehre zu deinem Nagelband zurück, um es aufzunehmen.') end
         DeleteEntity(session.spike)
         session.spike = nil
-        return success({ message = 'Nagelband aufgenommen.' })
+        return success({ message = 'Nagelband aufgenommen.', placed = false })
     end
     local closest
     for _, vehicle in ipairs(GetAllVehicles()) do
@@ -604,7 +725,7 @@ function actions.spike(session, _, _, ped)
     Entity(entity).state:set('fivepd:propSetup', heading, true)
     Entity(entity).state:set('fivepd:sceneObject', true, true)
     Entity(entity).state:set('fivepd:spikes', true, true)
-    return success({ message = 'Nagelband platziert.' })
+    return success({ message = 'Nagelband platziert.', placed = true })
 end
 
 function actions.removeObject(session, body)
@@ -659,6 +780,35 @@ for _, model in ipairs({
     'a_c_retriever', 'a_c_rhesus', 'a_c_rottweiler', 'a_c_seagull', 'a_c_shepherd', 'a_c_westy'
 }) do animalModels[joaat(model)] = true end
 
+function pd.isCoronerBody(session, ped, response)
+    return ped and DoesEntityExist(ped) and GetEntityType(ped) == 1
+        and GetEntityRoutingBucket(ped) == session.bucket and not IsPedAPlayer(ped)
+        and not animalModels[GetEntityModel(ped)] and GetEntityHealth(ped) <= 0
+        and (not custody[ped] or custody[ped] == session) and scenes.bodyAvailable(ped, response)
+        and not (response and response.handled and response.handled[ped])
+end
+
+function pd.coronerBody(session, origin, range, preferred, response)
+    if pd.isCoronerBody(session, preferred, response) and #(GetEntityCoords(preferred) - origin) <= range then
+        return preferred
+    end
+    local nearest
+    for _, ped in ipairs(GetAllPeds()) do
+        if pd.isCoronerBody(session, ped, response) then
+            local distance = #(GetEntityCoords(ped) - origin)
+            if distance <= range then nearest, range = ped, distance end
+        end
+    end
+    return nearest
+end
+
+function pd.collectCoronerBody(session, ped, response)
+    if not pd.isCoronerBody(session, ped, response) then return false end
+    if custody[ped] == session then release(session) end
+    DeleteEntity(ped)
+    return true
+end
+
 function actions.callService(session, body, _, ped)
     local id = pd.int(body.service, 0, 8)
     if not id then return failure('Ungültiger Hilfsdienst.') end
@@ -669,12 +819,14 @@ function actions.callService(session, body, _, ped)
         if target and not eligibleVehicle(session, target) then target = nil end
     elseif id == 2 then
         target = session.cuffed and currentTarget(session, ped, 15)
+    elseif id == 4 then
+        target = pd.coronerBody(session, GetEntityCoords(ped), 18, nearby(session, body.net, 1, 18))
+        if not target then return failure('In deiner Nähe liegt keine freie Leiche zur Abholung.') end
     elseif id ~= 3 then
         target = nearby(session, body.net, 1, 15) or currentTarget(session, ped, 15)
         if target and (custody[target] and custody[target] ~= session
             or not (ambient(target) or assignedEntity(session, target))
-            or (id == 6) ~= (animalModels[GetEntityModel(target)] == true)
-            or id == 4 and GetEntityHealth(target) > 0) then target = nil end
+            or (id == 6) ~= (animalModels[GetEntityModel(target)] == true)) then target = nil end
     end
     local ok, message = scenes.service(session, id, ped, target, body.road)
     if not ok then return failure(message) end
@@ -687,9 +839,22 @@ function actions.cancelService(session)
     return success({ message = 'Hilfsdienst beendet.' })
 end
 
+function actions.towParking(session, body, _, officer)
+    local call, car = parkingTarget(session, body, officer)
+    if not call then return failure(car) end
+    if not call.public.parking.citationID then return failure('Stelle vor dem Abschleppen einen Strafzettel aus.') end
+    return actions.callService(session, { service = 1, vehicle = body.net, road = body.road }, nil, officer)
+end
+
 function pd.completeService(session, response, target)
     if #(GetEntityCoords(target) - GetEntityCoords(response.car)) > 35 then return end
     if response.id == 1 and eligibleVehicle(session, target) then
+        local call = session.call
+        if call and call.parkingVehicle == target then
+            call.public.parking.towed = true
+            pd.send(session.source, 'call', call.public)
+            pd.send(session.source, 'notice', 'Der Falschparker wurde abgeschleppt.')
+        end
         DeleteEntity(target)
     elseif response.id == 7 and eligibleVehicle(session, target) then
         task(target, 'repair')
@@ -699,10 +864,24 @@ function pd.completeService(session, response, target)
         or (response.id == 8 and not custody[target] and GetEntityHealth(target) > 0) then
         if custody[target] == session then release(session) end
         response.pickup = task(target, 'seat', NetworkGetNetworkIdFromEntity(response.car))
-    elseif (response.id == 4 and GetEntityHealth(target) <= 0) or (response.id == 6 and ambient(target)) then
+    elseif response.id == 6 and ambient(target) then
         if custody[target] == session then release(session) end
         DeleteEntity(target)
     end
+end
+
+function actions.callAiBackup(session, body, _, ped)
+    if (session.aiBackupCooldown or 0) > os.time() then return failure('Warte kurz, bevor du erneut eine KI-Streife rufst.') end
+    local ok, message = scenes.callAiBackup(session, ped, body.road)
+    if not ok then return failure(message) end
+    session.aiBackupCooldown = os.time() + 8
+    return success({ message = 'KI-Streife zur Verstärkung angefordert.' })
+end
+
+function actions.cancelAiBackup(session)
+    if not session.aiBackup then return failure('Du hast keine aktive KI-Streife.') end
+    scenes.cancelAiBackup(session)
+    return success({ message = 'KI-Streife abbestellt.' })
 end
 
 function actions.callPlayerBackup(session, body, profile, ped)
@@ -843,17 +1022,26 @@ CreateThread(function()
                             if session.objects[session.spike] and DoesEntityExist(session.spike) then DeleteEntity(session.spike) end
                             session.spike = nil
                         end
-                        if session.target and not currentTarget(session, ped, 220) then release(session) end
+                        if session.target and (not currentTarget(session, ped, 220) or GetEntityHealth(session.target) <= 0) then
+                            release(session)
+                        end
                         updateTraffic(session)
                         if session.call and session.call.public.status == 'Pending' and session.call.expires <= now then
                             scenes.finish(session)
                         elseif session.call then
                             scenes.stage(session, ped)
-                        elseif session.receive and session.nextCall <= now then
-                            if math.random(100) <= (pd.int(config.callouts.probability, 0, 100) or 65) then scenes.offer(session, ped) end
-                            schedule(session)
+                        elseif session.receive then
+                            if (session.nextParkingCheck or 0) <= now then
+                                session.nextParkingCheck = now + 3
+                                scenes.offer(session, ped, true)
+                            end
+                            if not session.call and session.nextCall <= now then
+                                if math.random(100) <= (pd.int(config.callouts.probability, 0, 100) or 65) then scenes.offer(session, ped) end
+                                schedule(session)
+                            end
                         end
                         scenes.tickService(session)
+                        scenes.tickAiBackup(session, ped)
                     end
                 end
             end

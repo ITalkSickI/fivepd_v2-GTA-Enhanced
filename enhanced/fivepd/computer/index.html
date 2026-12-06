@@ -9,13 +9,22 @@
   </head>
   <body>
     <div id="root" hidden></div>
-    <section id="patrol-panel" aria-labelledby="patrol-title" hidden>
+    <section id="patrol-panel" aria-labelledby="patrol-title" tabindex="-1" hidden>
       <header>
-        <h1 id="patrol-title"></h1>
+        <div>
+          <p id="patrol-path" aria-label="Menüpfad" hidden></p>
+          <h1 id="patrol-title"></h1>
+        </div>
         <button type="button" id="patrol-close" aria-label="Schließen">×</button>
       </header>
       <p id="patrol-hint" hidden></p>
       <div id="patrol-actions"></div>
+      <footer id="patrol-controls">
+        <span><kbd>↑</kbd> <kbd>↓</kbd> Auswahl</span>
+        <span><kbd>Enter</kbd> Bestätigen</span>
+        <span id="patrol-back-hint" hidden><kbd>←</kbd> Zurück</span>
+        <span><kbd>Esc</kbd> Schließen</span>
+      </footer>
     </section>
     <div id="fivepd-status" role="status" hidden></div>
     <script src="bridge.js"></script>
