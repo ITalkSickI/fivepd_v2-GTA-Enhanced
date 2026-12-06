@@ -2,7 +2,7 @@ fx_version 'cerulean'
 game 'gta5'
 
 description 'FivePD Classic Lua'
-version '1.5.2-lua.2'
+version '1.5.2-lua.7'
 
 dependency '/onesync'
 nui_callback_strict_mode 'true'
@@ -18,6 +18,7 @@ server_scripts {
 
 client_scripts {
     'client/main.lua',
+    'client/emotes.lua',
     'client/patrol.lua'
 }
 

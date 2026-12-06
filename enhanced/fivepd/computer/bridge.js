@@ -5,6 +5,9 @@
     const originalFetch = window.fetch.bind(window);
     const root = document.getElementById('root');
     const panel = document.getElementById('patrol-panel');
+    const actions = document.getElementById('patrol-actions');
+    const backHint = document.getElementById('patrol-back-hint');
+    const path = document.getElementById('patrol-path');
     const status = document.getElementById('fivepd-status');
     const prefix = '/FivePD::CalloutManager::';
     const organizationActions = new Set([
@@ -16,6 +19,8 @@
     let generation = 0;
     let timer;
     let call;
+    let panelRevision;
+    let selection;
     const backups = new Set();
     const array = value => Array.isArray(value) ? value : [];
 
@@ -116,27 +121,83 @@
             emit('FIVEPD::unload');
         }
         active = '';
+        selection = undefined;
         root.hidden = panel.hidden = status.hidden = true;
     }
 
     function openPanel(data) {
         active = 'panel';
+        panelRevision = data.revision;
+        selection = undefined;
         root.hidden = true;
         panel.hidden = false;
         document.getElementById('patrol-title').textContent = data.title;
+        const ancestors = array(data.ancestors);
+        path.textContent = ancestors.join(' / ');
+        path.hidden = ancestors.length === 0;
         const hint = document.getElementById('patrol-hint');
         hint.textContent = data.hint || '';
         hint.hidden = !data.hint;
-        const buttons = document.getElementById('patrol-actions');
-        buttons.replaceChildren(...array(data.buttons).map((entry, index) => {
+        const fragment = document.createDocumentFragment();
+        let group;
+        let sectionName;
+        array(data.buttons).forEach((entry, index) => {
+            const name = entry.section || '';
+            if (name !== sectionName) {
+                sectionName = name;
+                group = document.createElement('div');
+                group.className = 'patrol-group';
+                if (name) {
+                    const heading = document.createElement('h2');
+                    heading.className = 'patrol-group-title';
+                    heading.textContent = name;
+                    group.append(heading);
+                }
+                fragment.append(group);
+            }
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = entry.label;
             button.disabled = Boolean(entry.disabled);
-            button.onclick = () => nui('fivepdSelect', { index: index + 1 }).catch(error => notice(error.message));
-            return button;
-        }));
-        buttons.querySelector('button:not(:disabled)')?.focus();
+            if (entry.back) button.dataset.back = '';
+            button.addEventListener('click', () => selectAction(index + 1));
+            group.append(button);
+        });
+        actions.replaceChildren(fragment);
+        actions.scrollTop = 0;
+        backHint.hidden = !backButton();
+        const preferred = actions.querySelectorAll('button')[data.focus - 1];
+        focusAction(preferred && !preferred.disabled ? preferred : actions.querySelector('button:not(:disabled)') || panel);
+    }
+
+    async function selectAction(index) {
+        if (active !== 'panel' || selection) return;
+        const current = {};
+        selection = current;
+        try {
+            await nui('fivepdSelect', { index, revision: panelRevision });
+        } catch (error) {
+            if (selection === current) notice(error.message);
+        } finally {
+            if (selection === current) selection = undefined;
+        }
+    }
+
+    function backButton() {
+        return actions.querySelector('button[data-back]:not(:disabled)');
+    }
+
+    function focusAction(button) {
+        button.focus({ preventScroll: true });
+        if (button !== panel) button.scrollIntoView({ block: 'nearest' });
+    }
+
+    function moveFocus(direction) {
+        const buttons = Array.from(actions.querySelectorAll('button:not(:disabled)'));
+        if (!buttons.length) return;
+        const index = buttons.indexOf(document.activeElement);
+        const next = index === -1 ? (direction > 0 ? 0 : buttons.length - 1) : (index + direction + buttons.length) % buttons.length;
+        focusAction(buttons[next]);
     }
 
     function legacyResponse(body) {
@@ -200,10 +261,20 @@
     }
     document.getElementById('patrol-close').addEventListener('click', askClose);
     window.addEventListener('keydown', event => {
-        if (!active || event.key !== 'Escape') return;
+        if (!active) return;
+        const key = event.key;
+        if (key !== 'Escape' && (active !== 'panel' || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(key))) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        askClose();
+        if (key === 'ArrowUp' || key === 'ArrowDown') {
+            moveFocus(key === 'ArrowUp' ? -1 : 1);
+        } else if (!event.repeat) {
+            if (key === 'Escape') askClose();
+            else if (key === 'ArrowLeft') backButton()?.click();
+            else if (panel.contains(document.activeElement) && document.activeElement.matches('button:not(:disabled)')) {
+                document.activeElement.click();
+            }
+        }
     }, true);
     window.addEventListener('load', () => nui('fivepdReady').catch(error => notice(error.message)), { once: true });
 })();

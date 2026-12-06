@@ -3,10 +3,29 @@ local state = pd.state
 local stationBlips, zones, backups = {}, {}, {}
 local strips = {}
 local restrained = {}
+local controlledPeds = {}
 local trafficStops = {}
 local callBlip, target, patrolVehicle, cruise, engine, cuffs, stoppedVehicle
+local stopRequest
+local parkingBlip, markedParkingVehicle
 local selectedCar, selectedBlip, positioning, alpr, lastAlpr
 local showStations
+local previousWantedLimit
+
+local function updateWantedProtection()
+    if not state.duty then
+        if previousWantedLimit ~= nil and GetMaxWantedLevel() == 0 then
+            SetMaxWantedLevel(previousWantedLimit)
+        end
+        previousWantedLimit = nil
+        return
+    end
+    local limit = GetMaxWantedLevel()
+    if previousWantedLimit == nil then previousWantedLimit = limit end
+    if limit ~= 0 then SetMaxWantedLevel(0) end
+    local player = PlayerId()
+    if GetPlayerWantedLevel(player) > 0 then ClearPlayerWantedLevel(player) end
+end
 
 local function closeAnd(action)
     return function()
@@ -49,16 +68,25 @@ local function labelVehicle(row, vehicle)
 end
 pd.labelVehicle = labelVehicle
 
-local function nearestPed(radius, allowDead, onlyDead, onlyAnimals)
+local function nearestPed(radius, allowDead, onlyDead, onlyAnimals, onFoot)
     local player = PlayerPedId()
     local coords = GetEntityCoords(player)
-    local nearest = 0
+    local nearest, best = 0, math.huge
     for _, ped in ipairs(GetGamePool('CPed')) do
         if ped ~= player and not IsPedAPlayer(ped) and NetworkGetEntityIsNetworked(ped)
             and (allowDead or not IsEntityDead(ped)) and (not onlyDead or IsEntityDead(ped))
-            and (not onlyAnimals or not IsPedHuman(ped)) then
-            local distance = #(coords - GetEntityCoords(ped))
-            if distance < radius then nearest, radius = ped, distance end
+            and (not onlyAnimals or not IsPedHuman(ped))
+            and (not onFoot or (GetVehiclePedIsIn(ped, false) == 0 and not Entity(ped).state['fivepd:pedControl'])) then
+            local position = GetEntityCoords(ped)
+            local distance = #(coords - position)
+            if distance < radius then
+                local score = distance
+                if onFoot then
+                    local offset = GetOffsetFromEntityGivenWorldCoords(player, position.x, position.y, position.z)
+                    if offset.y < 0.25 then score = score + radius end
+                end
+                if score < best then nearest, best = ped, score end
+            end
         end
     end
     return nearest
@@ -120,11 +148,11 @@ local function releaseTrafficEntities(entry)
 end
 
 local function stop(traffic, car)
-    if not state.duty or IsNuiFocused() or IsPauseMenuActive() or IsEntityDead(PlayerPedId()) then return end
+    if stopRequest or not state.duty or IsNuiFocused() or IsPauseMenuActive() or IsEntityDead(PlayerPedId()) then return end
     local own = GetVehiclePedIsIn(PlayerPedId(), false)
     if traffic and own == 0 or not traffic and own ~= 0 then return end
     if target then
-        if traffic then pd.notice('Beende die aktuelle Kontrolle im NPC-Menü.') end
+        pd.notice('Beende die aktuelle Kontrolle im NPC-Menü.')
         return
     end
     local ped, vehicle
@@ -132,17 +160,25 @@ local function stop(traffic, car)
         vehicle = car or nearbyVehicle(32, true)
         if vehicle ~= 0 then ped = vehicleDriver(vehicle) end
     else
-        ped = nearestPed(7, false)
+        ped = nearestPed(7, false, false, false, true)
     end
     local id = ped and net(ped)
     if not id then
-        if traffic then pd.notice('Kein NPC-Fahrzeug für eine Verkehrskontrolle in Reichweite.') end
+        pd.notice(traffic and 'Kein NPC-Fahrzeug für eine Verkehrskontrolle in Reichweite.'
+            or 'Kein Passant zu Fuß in Reichweite.')
         return
     end
-    pd.run('stop', { traffic = traffic, net = id, vehicle = vehicle and net(vehicle), female = not IsPedMale(ped) }, function(data)
+    local request = { traffic = traffic, net = id, vehicle = vehicle and net(vehicle), female = not IsPedMale(ped) }
+    stopRequest = request
+    pd.request('stop', request, function(reply)
+        if stopRequest ~= request then return end
+        stopRequest = nil
+        if not reply.ok then pd.notice(reply.message); return end
+        local data = reply.data
         target = data.net
         stoppedVehicle = data.vehicle
         pd.notice(traffic and (data.name .. ' wurde zum Anhalten aufgefordert.') or (data.name .. ' wurde angehalten. NPC-Menü: X.'))
+        pd.actionEmote('stop', request, data)
     end)
 end
 
@@ -169,14 +205,17 @@ end
 
 holdKey('fivepd_stop_ped', 'FivePD: NPC anhalten oder einsteigen lassen', 'E', function(duration)
     if not state.duty or IsNuiFocused() or positioning then return end
-    if IsControlPressed(0, 21) and GetVehiclePedIsIn(PlayerPedId(), false) == 0 then
+    if duration >= 1000 then
+        stop(false)
+        return
+    end
+    local shift = IsControlPressed(0, 21)
+    if (shift == true or shift == 1) and GetVehiclePedIsIn(PlayerPedId(), false) == 0 then
         pd.run('spike', {}, function(data) pd.notice(data.message) end)
     elseif target and cuffs and duration < 500 then
         local entity = netEntity(target)
         if entity ~= 0 and #(GetEntityCoords(entity) - GetEntityCoords(PlayerPedId())) < 5
             and GetVehiclePedIsIn(entity, false) == 0 and nearbyVehicle(8, false) ~= 0 then seatNpc() end
-    elseif duration >= 1000 then
-        stop(false)
     end
 end)
 
@@ -214,10 +253,13 @@ pd.command('fivepd_driver_license', 'FivePD: NPC-Ausweis prüfen', 'J', askId)
 local function plate(car, quiet)
     car = car or nearbyVehicle(35, GetVehiclePedIsIn(PlayerPedId(), false) ~= 0)
     if car == 0 then pd.notice('Kein geeignetes Fahrzeug in der Nähe.'); return end
-    local driver = GetPedInVehicleSeat(car, -1)
+    local driver = vehicleDriver(car)
     pd.run('plate', { net = net(car), female = driver ~= 0 and not IsPedMale(driver) }, function(row)
         if not quiet or row.Flag ~= '–' or row.Insurance ~= 0 or row.Registration ~= 0 then
             pd.notice(labelVehicle(row, car))
+        end
+        if not quiet then
+            pd.emote(GetVehiclePedIsIn(PlayerPedId(), false) == 0 and 'checkId' or 'radio')
         end
     end)
 end
@@ -262,38 +304,131 @@ local function adjustStop()
     pd.notice('Pfeiltasten verschieben · Q/E drehen · Enter bestätigt · Rücktaste bricht ab.')
 end
 
-local npcMenu
+local npcMenu, nearestJail
+local arrestApproach
+
+local function stopArrestApproach(approach)
+    if approach.walking and DoesEntityExist(approach.officer)
+        and GetScriptTaskStatus(approach.officer, joaat('SCRIPT_TASK_FOLLOW_NAV_MESH_TO_COORD')) < 2 then
+        ClearPedTasks(approach.officer)
+    end
+    approach.walking = false
+end
+
+local function approachForCuffs(approach)
+    local officer, ped = approach.officer, approach.ped
+    local first = GetEntityCoords(officer)
+    local offset = GetOffsetFromEntityGivenWorldCoords(ped, first.x, first.y, first.z)
+    local side = offset.x < 0 and -1.05 or 1.05
+    local goAround = offset.y > -0.25
+    local deadline = GetGameTimer() + 7800
+    local destination
+
+    while state.duty and target == approach.net and netEntity(approach.net) == ped and officer == PlayerPedId()
+        and not IsEntityDead(officer) and not IsEntityDead(ped) and not IsPedRagdoll(officer)
+        and not IsNuiFocused() and not IsPauseMenuActive() and GetVehiclePedIsIn(officer, false) == 0
+        and GetVehiclePedIsIn(ped, false) == 0 and GetGameTimer() < deadline do
+        local position = GetEntityCoords(officer)
+        local behind = GetOffsetFromEntityInWorldCoords(ped, 0.0, -0.95, 0.0)
+        local relative = GetOffsetFromEntityGivenWorldCoords(ped, position.x, position.y, position.z)
+        if #(behind - position) < 0.5 and relative.y < -0.5 then
+            stopArrestApproach(approach)
+            SetEntityHeading(officer, GetEntityHeading(ped))
+            return true
+        end
+        if #(GetEntityCoords(ped) - position) > 8 or math.abs(GetControlNormal(0, 30)) > 0.2
+            or math.abs(GetControlNormal(0, 31)) > 0.2 then break end
+        local edge = GetOffsetFromEntityInWorldCoords(ped, side, -0.45, 0.0)
+        if relative.y < -0.55 or #(edge - position) < 0.5 then goAround = false end
+        local goal = goAround and edge or behind
+        if not destination or #(destination - goal) > 0.35 then
+            destination = goal
+            TaskFollowNavMeshToCoord(officer, goal.x, goal.y, goal.z, 1.15, 7800, 0.25, 32, GetEntityHeading(ped))
+            approach.walking = true
+        end
+        Wait(75)
+    end
+    stopArrestApproach(approach)
+    return false
+end
+
+local function changeCuffs()
+    if arrestApproach then return end
+    local ped, officer = netEntity(target), PlayerPedId()
+    if ped == 0 or IsEntityDead(ped) then pd.notice('Der NPC ist nicht erreichbar.'); return end
+    if GetVehiclePedIsIn(officer, false) ~= 0 or GetVehiclePedIsIn(ped, false) ~= 0 then
+        pd.notice('Für Handschellen müssen beide zu Fuß sein.')
+        return
+    end
+    local cuffed = not cuffs
+    local approach = { officer = officer, ped = ped, net = target }
+    arrestApproach = approach
+    local function submit()
+        pd.request('interact', { action = 'cuff', net = approach.net, cuffed = cuffed }, function(reply)
+            arrestApproach = nil
+            if not reply.ok then pd.notice(reply.message); return end
+            if target == approach.net then
+                cuffs = reply.data.cuffed
+                if not reply.data.unchanged then pd.emote(cuffs and 'cuff' or 'uncuff') end
+                pd.notice(reply.data.message)
+            end
+        end)
+    end
+    if not cuffed then submit(); return end
+    pd.request('interact', { action = 'hold', net = approach.net }, function(reply)
+        if not reply.ok then arrestApproach = nil; pd.notice(reply.message); return end
+        CreateThread(function()
+            if approachForCuffs(approach) then
+                submit()
+            else
+                arrestApproach = nil
+                if state.duty and target == approach.net then pd.notice('Die Position hinter dem NPC ist nicht erreichbar.') end
+            end
+        end)
+    end)
+end
+
 local function questionMenu()
     local buttons = {}
     for category, group in ipairs(state.questions or {}) do
         for id, question in ipairs(group.questions) do
-            buttons[#buttons + 1] = { question.question, apply('interact', { action = 'question', category = category, id = id }) }
+            buttons[#buttons + 1] = { question.question, apply('interact', { action = 'question', category = category, id = id }),
+                section = group.title }
         end
     end
     buttons[#buttons + 1] = { 'Zurück', npcMenu }
     pd.panel('Fragen', buttons)
 end
 
-npcMenu = function()
-    if not target then pd.notice('Halte zuerst einen NPC an.'); return end
-    pd.panel('NPC-Kontrolle', {
-        { 'Ausweis prüfen', closeAnd(askId) },
-        { 'Befragen', questionMenu },
-        { 'Durchsuchen', apply('interact', { action = 'search' }) },
+local function screeningMenu()
+    pd.panel('Alkohol- und Drogentests', {
         { 'Alkoholtest', apply('interact', { action = 'breath' }) },
         { 'Drogentest', apply('interact', { action = 'drug' }) },
-        { 'Fesseln / lösen', closeAnd(function()
-            pd.run('interact', { action = 'cuff' }, function(data)
-                cuffs = data.cuffed
-                pd.notice(data.message)
-            end)
-        end) },
-        { 'Aussteigen lassen', apply('interact', { action = 'exit' }) },
-        { 'Folgen lassen', apply('interact', { action = 'follow' }) },
-        { 'In ein Fahrzeug setzen', closeAnd(seatNpc) },
-        { 'Halteposition ändern', stoppedVehicle and closeAnd(adjustStop) },
-        { 'Kontrolle beenden', apply('release') }
+        { 'Zurück', npcMenu }
     })
+end
+
+npcMenu = function()
+    if not target then pd.notice('Halte zuerst einen NPC an.'); return end
+    local ped = netEntity(target)
+    local inVehicle = ped ~= 0 and GetVehiclePedIsIn(ped, false) ~= 0
+    local onFoot = ped ~= 0 and not inVehicle
+    local hint = ped == 0 and 'NPC außerhalb der Sichtweite.'
+        or (cuffs and 'Gefesselt' or 'In Kontrolle') .. (inVehicle and ' · im Fahrzeug' or ' · zu Fuß')
+    pd.panel('NPC-Kontrolle', {
+        { 'Ausweis prüfen', ped ~= 0 and closeAnd(askId), section = 'Überprüfen' },
+        { 'Befragen', ped ~= 0 and questionMenu, section = 'Überprüfen' },
+        { 'Durchsuchen', ped ~= 0 and apply('interact', { action = 'search' }), section = 'Überprüfen' },
+        { 'Alkohol- und Drogentests', ped ~= 0 and screeningMenu, section = 'Überprüfen' },
+        { cuffs and 'Handschellen lösen' or 'Handschellen anlegen', onFoot and closeAnd(changeCuffs), section = 'Maßnahmen' },
+        { 'Aussteigen lassen', inVehicle and apply('interact', { action = 'exit' }), section = 'Maßnahmen' },
+        { 'Folgen lassen', onFoot and apply('interact', { action = 'follow' }), section = 'Maßnahmen' },
+        { 'Hier warten lassen', onFoot and apply('interact', { action = 'hold' }), section = 'Maßnahmen' },
+        { 'Halteposition ändern', inVehicle and stoppedVehicle and closeAnd(adjustStop), section = 'Maßnahmen' },
+        { 'In ein Fahrzeug setzen', onFoot and cuffs and closeAnd(seatNpc), section = 'Gewahrsam' },
+        { 'Route zur Übergabestelle', cuffs and closeAnd(nearestJail), section = 'Gewahrsam' },
+        { 'Kontrolle beenden', apply('release') }
+    }, hint)
 end
 pd.command('fivepd_npc', 'FivePD: NPC-Kontrolle', 'X', npcMenu)
 
@@ -301,7 +436,7 @@ local function waypoint(point)
     SetNewWaypoint(point.x, point.y)
 end
 
-local function nearestJail()
+nearestJail = function()
     local coords = GetEntityCoords(PlayerPedId())
     local best, range
     for _, point in ipairs(state.jails or {}) do
@@ -346,6 +481,25 @@ pd.command('fivepd_cruise_down', 'FivePD: Tempomat langsamer', 'SUBTRACT', funct
 
 local function callBlipClear()
     if callBlip then RemoveBlip(callBlip); callBlip = nil end
+    if parkingBlip then RemoveBlip(parkingBlip); parkingBlip = nil end
+    markedParkingVehicle = nil
+end
+
+local function markParkingVehicle()
+    local call = state.call
+    local parking = call and call.status == 'Active' and call.parking
+    local vehicle = parking and not parking.towed and netEntity(parking.vehicle) or 0
+    if vehicle == markedParkingVehicle then return end
+    if parkingBlip then RemoveBlip(parkingBlip); parkingBlip = nil end
+    markedParkingVehicle = vehicle
+    if vehicle ~= 0 and IsEntityAVehicle(vehicle) then
+        parkingBlip = AddBlipForEntity(vehicle)
+        SetBlipSprite(parkingBlip, 225)
+        SetBlipColour(parkingBlip, 5)
+        BeginTextCommandSetBlipName('STRING')
+        AddTextComponentString('Falschparker')
+        EndTextCommandSetBlipName(parkingBlip)
+    end
 end
 
 local function updateCall(value)
@@ -355,6 +509,10 @@ local function updateCall(value)
     if not value then return end
     if value.status == 'Pending' then
         if not previous or previous.identifier ~= value.identifier then pd.notice(('Dispatch: %s · Y annehmen · Z öffnen'):format(value.name)) end
+    elseif value.parking then
+        if value.parking.vehicle and (not previous or not previous.parking or not previous.parking.vehicle) then
+            pd.notice('Falschparker in der Nähe. Öffne G und wähle „Falschparker bearbeiten“.')
+        end
     else
         callBlip = AddBlipForCoord(value.x, value.y, value.z)
         SetBlipSprite(callBlip, 161)
@@ -390,42 +548,123 @@ end
 local function taskPed(ped, action, extra)
     if IsPedAPlayer(ped) or not hasControl(ped) then return end
     local vehicle = GetVehiclePedIsIn(ped, false)
-    if action == 'hold' or action == 'cuff' then
-        SetEnableHandcuffs(ped, action == 'cuff')
-        SetBlockingOfNonTemporaryEvents(ped, true)
-        restrained[ped] = net(ped)
-        if vehicle == 0 then TaskStandStill(ped, 600000) end
-    elseif action == 'release' then
+    if action == 'release' then
         restrained[ped] = nil
         SetEnableHandcuffs(ped, false)
+        SetPedKeepTask(ped, false)
         SetBlockingOfNonTemporaryEvents(ped, false)
         ClearPedTasks(ped)
         if vehicle ~= 0 and vehicleDriver(vehicle) == ped then
             if netEntity(extra) == vehicle and hasControl(vehicle) then releaseTrafficVehicle(vehicle) end
             TaskVehicleDriveWander(ped, vehicle, 15.0, 786603)
         end
-    elseif action == 'exit' and vehicle ~= 0 then
-        TaskLeaveVehicle(ped, vehicle, 0)
-    elseif action == 'follow' and vehicle == 0 then
-        local officer = netEntity(extra)
-        if officer ~= 0 and IsPedAPlayer(officer) then
-            TaskFollowToOffsetOfEntity(ped, officer, 0.0, -1.5, 0.0, 1.1, -1, 1.0, true)
-        end
-    elseif action == 'seat' and vehicle == 0 then
-        local car = waitEntity(extra, 2, 2000)
-        if car == 0 or not NetworkHasControlOfEntity(ped) or IsEntityDead(ped)
-            or #(GetEntityCoords(car) - GetEntityCoords(ped)) > 22 then return end
-        for seat = GetVehicleModelNumberOfSeats(GetEntityModel(car)) - 2, 0, -1 do
-            if IsVehicleSeatFree(car, seat, false) then
-                TaskEnterVehicle(ped, car, 8000, seat, 1.0, 1, 0)
-                return
-            end
-        end
     elseif action == 'medical' then
         if IsEntityDead(ped) then ResurrectPed(ped) end
         ClearPedTasks(ped)
         SetEntityHealth(ped, GetEntityMaxHealth(ped))
+    elseif action == 'emote' then
+        pd.npcEmote(ped, extra)
     end
+end
+
+AddStateBagChangeHandler('fivepd:pedControl', nil, function(bag, _, value)
+    local entry = controlledPeds[bag]
+    if type(value) == 'table' and type(value.revision) == 'number' then
+        if entry and entry.command and entry.command.revision == value.revision then return end
+        local holding = value.mode == 'hold' and entry and entry.command and entry.command.mode == 'hold' and entry.holding
+        controlledPeds[bag] = {
+            command = value, changedAt = GetGameTimer(), kept = entry and entry.kept,
+            holding = holding, nextHold = holding and entry.nextHold, settleUntil = holding and entry.settleUntil
+        }
+    elseif entry then
+        entry.command, entry.changedAt = nil, GetGameTimer()
+    end
+end)
+
+local function releaseControlledPed(ped, entry)
+    if DoesEntityExist(ped) and hasControl(ped) then taskPed(ped, 'release') end
+    if entry.kept and DoesEntityExist(entry.kept) then SetEntityAsNoLongerNeeded(entry.kept) end
+end
+
+local function holdPed(ped, entry, now)
+    if not entry.holding or now >= entry.nextHold or (now >= entry.settleUntil and GetEntitySpeed(ped) > 0.45) then
+        if not entry.holding then ClearPedTasks(ped) end
+        TaskStandStill(ped, 7500)
+        SetPedKeepTask(ped, true)
+        entry.holding, entry.nextHold, entry.settleUntil = true, now + 5000, now + 750
+    end
+end
+
+local function seatControlledPed(ped, car, officer)
+    if car == 0 or GetEntityType(car) ~= 2 or #(GetEntityCoords(car) - GetEntityCoords(ped)) > 12 then return false end
+    local driver = vehicleDriver(car)
+    if driver ~= 0 and IsPedAPlayer(driver) and driver ~= officer then return false end
+    for seat = GetVehicleModelNumberOfSeats(GetEntityModel(car)) - 2, 0, -1 do
+        local empty = IsVehicleSeatFree(car, seat, false)
+        if empty == true or empty == 1 then
+            TaskEnterVehicle(ped, car, 8000, seat, 1.0, 1, 0)
+            SetPedKeepTask(ped, true)
+            return true
+        end
+    end
+    return false
+end
+
+local function updateControlledPed(bag, entry, now)
+    local ped = GetEntityFromStateBagName(bag)
+    if ped == 0 or not DoesEntityExist(ped) then
+        entry.missingSince = entry.missingSince or now
+        if now - entry.missingSince < 12000 then return true end
+        if entry.kept and DoesEntityExist(entry.kept) then SetEntityAsNoLongerNeeded(entry.kept) end
+        return false
+    end
+    entry.missingSince = nil
+    if GetEntityType(ped) ~= 1 or IsPedAPlayer(ped) then return false end
+    local cmd = entry.command
+    if not hasControl(ped) then
+        entry.applied, entry.holding, entry.started = nil, nil, nil
+        return cmd ~= nil or now - entry.changedAt < 3000
+    end
+    if not cmd then releaseControlledPed(ped, entry); return false end
+    if IsEntityDead(ped) then return true end
+    if not entry.applied then
+        SetBlockingOfNonTemporaryEvents(ped, true)
+        SetEnableHandcuffs(ped, cmd.cuffed == true)
+        entry.applied = true
+    end
+
+    local vehicle = GetVehiclePedIsIn(ped, false)
+    if vehicle ~= 0 then
+        if cmd.mode == 'exit' and not entry.started then
+            TaskLeaveVehicle(ped, vehicle, 0)
+            entry.started = now
+        end
+        if cmd.mode == 'seat' then entry.seated = true end
+        entry.holding = nil
+        return true
+    end
+    if not entry.kept and not entry.retentionChecked then
+        entry.kept = keepTrafficEntity(ped)
+        entry.retentionChecked = true
+    end
+    if cmd.mode == 'follow' then
+        local leader = netEntity(cmd.officer)
+        if leader ~= 0 and IsPedAPlayer(leader) then
+            if not entry.started or now - entry.started >= 2000
+                and GetScriptTaskStatus(ped, joaat('SCRIPT_TASK_FOLLOW_TO_OFFSET_OF_ENTITY')) == 7 then
+                TaskFollowToOffsetOfEntity(ped, leader, 0.0, -1.5, 0.0, 1.1, -1, 1.0, true)
+                SetPedKeepTask(ped, true)
+                entry.started, entry.holding = now, nil
+            end
+            return true
+        end
+        entry.started = nil
+    elseif cmd.mode == 'seat' and not entry.seated and now - entry.changedAt < 8500 then
+        if not entry.started and seatControlledPed(ped, netEntity(cmd.extra), netEntity(cmd.officer)) then entry.started = now end
+        if entry.started then return true end
+    end
+    holdPed(ped, entry, now)
+    return true
 end
 
 AddStateBagChangeHandler('fivepd:trafficStop', nil, function(bag, _, value)
@@ -524,10 +763,13 @@ end
 
 CreateThread(function()
     while true do
-        Wait(next(trafficStops) and 150 or 450)
+        Wait((next(trafficStops) or next(controlledPeds)) and 150 or 450)
         local now = GetGameTimer()
         for bag, entry in pairs(trafficStops) do
             if not maintainTrafficStop(bag, entry, now) then trafficStops[bag] = nil end
+        end
+        for bag, entry in pairs(controlledPeds) do
+            if not updateControlledPed(bag, entry, now) then controlledPeds[bag] = nil end
         end
     end
 end)
@@ -539,6 +781,19 @@ local function entityTask(value)
         if entity == 0 then return end
         if kind == 2 then
             if NetworkHasControlOfEntity(entity) then SetVehicleFixed(entity) end
+        elseif value.action == 'seat' then
+            -- A transport takes over only after the previous officer's custody has cleared.
+            local car = waitEntity(value.extra, 2, 2000)
+            local bag = 'entity:' .. value.net
+            local deadline = GetGameTimer() + 1800
+            while controlledPeds[bag] and GetGameTimer() < deadline do Wait(100) end
+            if not controlledPeds[bag] and netEntity(value.net) == entity and hasControl(entity)
+                and not IsPedAPlayer(entity) and not IsEntityDead(entity) and GetVehiclePedIsIn(entity, false) == 0 then
+                seatControlledPed(entity, car)
+            end
+        elseif value.action == 'release' and Entity(entity).state['fivepd:pedControl'] then
+            -- A delayed release must not interrupt a newer control order.
+            return
         else
             taskPed(entity, value.action, value.extra)
         end
@@ -554,12 +809,12 @@ local function ownedBag(key, kind, applySetup)
                 Wait(100)
                 local entity = GetEntityFromStateBagName(bag)
                 if entity ~= 0 and DoesEntityExist(entity) and GetEntityType(entity) == kind
-                    and NetworkHasControlOfEntity(entity) then
+                    and hasControl(entity) then
                     local state = Entity(entity).state
                     local setup = state[key]
                     if setup == nil then return end
                     if applySetup(entity, setup) then
-                        if NetworkHasControlOfEntity(entity) then state:set(key, nil, true) end
+                        if hasControl(entity) then state:set(key, nil, true) end
                         return
                     end
                 end
@@ -571,6 +826,10 @@ end
 ownedBag('fivepd:vehicleSetup', 2, function(vehicle, data)
     if type(data) ~= 'table' then return true end
     if not HasCollisionLoadedAroundEntity(vehicle) then return false end
+    if data.parked == true then
+        SetVehicleOnGroundProperly(vehicle)
+        SetVehicleDoorsLocked(vehicle, 2)
+    end
     local livery = tonumber(data.livery)
     if livery and livery >= 0 and livery < GetVehicleLiveryCount(vehicle) then SetVehicleLivery(vehicle, livery) end
     for _, extra in ipairs(type(data.extras) == 'table' and data.extras or {}) do
@@ -588,11 +847,31 @@ ownedBag('fivepd:propSetup', 3, function(object, heading)
     return true
 end)
 
+local function responseDestination(data)
+    if data.roadArrival then
+        local found, position = GetClosestVehicleNode(data.x, data.y, data.z, 1, 3.0, 0)
+        if (found == true or found == 1) and position
+            and #(position - vector3(data.x, data.y, data.z)) < 45 then
+            return position.x, position.y, position.z
+        end
+    end
+    return data.x, data.y, data.z
+end
+
 ownedBag('fivepd:pedSetup', 1, function(ped, data)
     if type(data) ~= 'table' or IsPedAPlayer(ped) or IsEntityDead(ped) then return true end
     local role = data.role
     SetBlockingOfNonTemporaryEvents(ped, true)
-    if role == 'drive' or role == 'respond' or role == 'fly' then
+    if role == 'prepareBackup' then
+        local vehicle = netEntity(data.vehicle)
+        if vehicle == 0 or not HasCollisionLoadedAroundEntity(vehicle)
+            or #(GetEntityCoords(vehicle) - GetEntityCoords(ped)) > 15 then return false end
+        local seat = data.seat
+        if seat ~= -1 and seat ~= 0 then return true end
+        local free = IsVehicleSeatFree(vehicle, seat, false)
+        if free == true or free == 1 then SetPedIntoVehicle(ped, vehicle, seat) end
+        return GetPedInVehicleSeat(vehicle, seat) == ped
+    elseif role == 'drive' or role == 'respond' or role == 'fly' then
         local vehicle = netEntity(data.vehicle)
         if vehicle == 0 or not IsEntityAVehicle(vehicle) or not HasCollisionLoadedAroundEntity(vehicle)
             or #(GetEntityCoords(vehicle) - GetEntityCoords(ped)) > 15 then return false end
@@ -607,7 +886,8 @@ ownedBag('fivepd:pedSetup', 1, function(ped, data)
             if role == 'fly' then
                 TaskHeliMission(ped, vehicle, 0, 0, data.x, data.y, data.z + 24, 4, 22.0, 18.0, -1.0, 35, 18, -1.0, 0)
             else
-                TaskVehicleDriveToCoordLongrange(ped, vehicle, data.x, data.y, data.z, 18.0, 786603, 9.0)
+                local x, y, z = responseDestination(data)
+                TaskVehicleDriveToCoordLongrange(ped, vehicle, x, y, z, 18.0, 786603, 9.0)
             end
         end
     elseif role == 'hostile' or role == 'flee' then
@@ -631,16 +911,113 @@ ownedBag('fivepd:pedSetup', 1, function(ped, data)
     return true
 end)
 
-AddStateBagChangeHandler('fivepd:cuffed', nil, function(bag, _, value)
-    local entity = GetEntityFromStateBagName(bag)
-    if entity ~= 0 and IsEntityAPed(entity) and not IsPedAPlayer(entity) then
-        SetEnableHandcuffs(entity, value == true)
+local responderExits = {}
+local bodyApproaches = {}
+
+local function confirmBodyApproach(ped, body, order)
+    if type(order) ~= 'number' or bodyApproaches[ped] == order then return end
+    local pedNet, bodyNet = net(ped), net(body)
+    if not pedNet or not bodyNet then return end
+    bodyApproaches[ped] = order
+    CreateThread(function()
+        local deadline, nearSince, nextReport = GetGameTimer() + 65000, nil, 0
+        repeat
+            if bodyApproaches[ped] ~= order or netEntity(pedNet) ~= ped or netEntity(bodyNet) ~= body
+                or not hasControl(ped) or IsEntityDead(ped) or not IsEntityDead(body) then break end
+            local now = GetGameTimer()
+            if GetVehiclePedIsIn(ped, false) == 0 and #(GetEntityCoords(ped) - GetEntityCoords(body)) <= 2.5 then
+                nearSince = nearSince or now
+                if now - nearSince >= 350 and now >= nextReport then
+                    TriggerServerEvent('fivepd:lua:coronerReached', pedNet, bodyNet, order)
+                    nextReport = now + 1200
+                end
+            else
+                nearSince = nil
+            end
+            Wait(200)
+        until GetGameTimer() >= deadline
+        if bodyApproaches[ped] == order then bodyApproaches[ped] = nil end
+    end)
+end
+
+local function responderOnFoot(ped)
+    local vehicle = GetVehiclePedIsIn(ped, false)
+    if vehicle == 0 then return true end
+    if not responderExits[ped] then
+        local order = GetGameTimer()
+        responderExits[ped] = order
+        SetTimeout(1500, function()
+            if responderExits[ped] == order then responderExits[ped] = nil end
+        end)
+        if vehicleDriver(vehicle) == ped and hasControl(vehicle) then
+            SetVehicleSiren(vehicle, false)
+            BringVehicleToHalt(vehicle, 4.0, 1, false)
+        end
+        if GetEntitySpeed(vehicle) < 1.5 then TaskLeaveVehicle(ped, vehicle, 0) end
     end
+    return false
+end
+
+ownedBag('fivepd:pedResponse', 1, function(ped, data)
+    if type(data) ~= 'table' or IsPedAPlayer(ped) or IsEntityDead(ped) then return true end
+    local role = data.role
+    if role == 'driveToScene' or role == 'board' or role == 'depart' then
+        local vehicle = netEntity(data.vehicle)
+        if vehicle == 0 or not IsEntityAVehicle(vehicle) or not HasCollisionLoadedAroundEntity(vehicle) then return false end
+        if role == 'board' then
+            if GetVehiclePedIsIn(ped, false) ~= vehicle and GetVehiclePedIsEntering(ped) ~= vehicle then
+                local door = GetOffsetFromEntityInWorldCoords(vehicle, -1.5, 0.0, 0.0)
+                if #(GetEntityCoords(ped) - door) > 8 then
+                    TaskFollowNavMeshToCoord(ped, door.x, door.y, door.z, 1.8, 20000, 2.0, 0, 0.0)
+                else
+                    TaskEnterVehicle(ped, vehicle, 15000, -1, 1.5, 1, 0)
+                end
+            end
+        elseif vehicleDriver(vehicle) ~= ped then
+            return false
+        elseif role == 'depart' then
+            TaskVehicleDriveWander(ped, vehicle, 14.0, 786603)
+        elseif type(data.x) == 'number' and type(data.y) == 'number' and type(data.z) == 'number' then
+            if hasControl(vehicle) then SetVehicleSiren(vehicle, true) end
+            local x, y, z = responseDestination(data)
+            TaskVehicleDriveToCoordLongrange(ped, vehicle, x, y, z, 19.0, 786603, 13.0)
+        end
+        return true
+    end
+
+    local person = netEntity(data.target)
+    if person == 0 or not IsEntityAPed(person) or not responderOnFoot(ped) then return false end
+    if role == 'escortOfficer' and IsPedAPlayer(person) then
+        TaskFollowToOffsetOfEntity(ped, person, tonumber(data.offset) or 2.0, -3.0, 0.0, 2.0, -1, 1.8, true)
+    elseif role == 'assistCall' and not IsPedAPlayer(person) and not IsEntityDead(person) then
+        GiveWeaponToPed(ped, joaat('WEAPON_PISTOL'), 90, false, true)
+        TaskCombatPed(ped, person, 0, 16)
+    elseif role == 'approachBody' and not IsPedAPlayer(person) and IsEntityDead(person) then
+        local position = GetEntityCoords(person)
+        local clearPath = #(GetEntityCoords(ped) - position) < 25 and HasEntityClearLosToEntity(ped, person, 17)
+        if clearPath == true or clearPath == 1 then
+            TaskGoStraightToCoord(ped, position.x, position.y, position.z, 1.35, 12000, GetEntityHeading(ped), 1.2)
+        else
+            local found, path = GetSafeCoordForPed(position.x, position.y, position.z, false, 8)
+            if (found == true or found == 1) and path and #(path - position) <= 1.8 then position = path end
+            TaskFollowNavMeshToCoord(ped, position.x, position.y, position.z, 1.6, 30000, 1.2, 4, 0.0)
+        end
+        SetPedKeepTask(ped, true)
+        confirmBodyApproach(ped, person, data.order)
+    elseif role == 'inspectBody' and not IsPedAPlayer(person) and IsEntityDead(person) then
+        local dict = 'amb@medic@standing@tendtodead@base'
+        if not HasAnimDictLoaded(dict) then
+            RequestAnimDict(dict)
+            return false
+        end
+        TaskPlayAnim(ped, dict, 'base', 4.0, -4.0, 2250, 0, 0.0, false, false, false)
+    end
+    return true
 end)
 
 function pd.event(event, value)
     if event == 'call' then updateCall(value)
-    elseif event == 'target' then target, cuffs, stoppedVehicle, positioning = value or nil, false, nil, false
+    elseif event == 'target' then target, cuffs, stoppedVehicle, positioning, stopRequest = value or nil, false, nil, false, nil
     elseif event == 'trafficStopped' and value == stoppedVehicle then pd.notice('Fahrzeug steht. NPC-Menü: X.')
     elseif event == 'zones' then updateZones(value)
     elseif event == 'entityTask' and type(value) == 'table' then entityTask(value)
@@ -650,7 +1027,10 @@ function pd.event(event, value)
     elseif event == 'removeBackup' then backups[value] = nil
     elseif event == 'duty' then
         state.duty, state.receive = value, value
+        updateWantedProtection()
         if not value then
+            pd.stopOfficerEmote()
+            stopRequest = nil
             target, engine, cuffs, stoppedVehicle, alpr, positioning = nil, false, false, nil, false, false
             clearSelected()
             stopCruise()
@@ -661,11 +1041,15 @@ function pd.event(event, value)
 end
 
 function pd.configured()
+    updateWantedProtection()
     if showStations == nil then showStations = state.stationBlips; updateStations() end
     updateZones(state.zones)
 end
 
 function pd.cleanup()
+    if arrestApproach then stopArrestApproach(arrestApproach) end
+    state.duty = false
+    updateWantedProtection()
     callBlipClear()
     clearSelected()
     updateZones({})
@@ -678,6 +1062,10 @@ function pd.cleanup()
             releaseTrafficVehicle(vehicle)
         end
         releaseTrafficEntities(entry)
+    end
+    for bag, entry in pairs(controlledPeds) do
+        local ped = GetEntityFromStateBagName(bag)
+        releaseControlledPed(ped, entry)
     end
     for ped, netId in pairs(restrained) do
         if netEntity(netId) == ped then taskPed(ped, 'release') end
@@ -696,39 +1084,88 @@ local function acceptCall()
 end
 pd.command('fivepd_accept_call', 'FivePD: Einsatz annehmen', 'Y', acceptCall)
 
+local function responseRoad()
+    local player = PlayerPedId()
+    for _, offset in ipairs({ {0.0, -65.0}, {62.0, 0.0}, {-62.0, 0.0}, {0.0, 65.0} }) do
+        local point = GetOffsetFromEntityInWorldCoords(player, offset[1], offset[2], 0.0)
+        local found, position, heading = GetClosestVehicleNodeWithHeading(point.x, point.y, point.z, 1, 3.0, 0)
+        if found == true or found == 1 then return { x = position.x, y = position.y, z = position.z, heading = heading } end
+    end
+end
+
+local function parkingMenu(back)
+    local call = state.call
+    local parking = call and call.status == 'Active' and call.parking
+    if not parking then pd.notice('Es gibt keinen aktiven Falschparker-Einsatz.'); return end
+    local body = { callId = call.identifier, net = parking.vehicle }
+    local hint = 'Gehe zum markierten Fahrzeug und prüfe das Kennzeichen.'
+    if parking.towed then hint = 'Das Fahrzeug wurde abgeschleppt.'
+    elseif parking.citationID then hint = 'Strafzettel ' .. parking.citationID .. ' ist im MDT gespeichert.'
+    elseif parking.plate then hint = 'Kennzeichen ' .. parking.plate .. ' wurde geprüft.' end
+    pd.panel('Falschparker', {
+        { 'Kennzeichen prüfen', parking.vehicle and not parking.towed and apply('inspectParking', body), section = 'Fahrzeug' },
+        { 'Strafzettel ausstellen', parking.plate and not parking.citationID and apply('citeParking', body), section = 'Maßnahmen' },
+        { 'Abschleppdienst rufen', parking.citationID and not parking.towed and closeAnd(function()
+            pd.run('towParking', { callId = call.identifier, net = parking.vehicle, road = responseRoad() }, function(data)
+                pd.notice(data.message)
+            end)
+        end), section = 'Maßnahmen' },
+        { 'Einsatz abschließen', parking.citationID and apply('finishCall', { callId = call.identifier }) },
+        { 'Einsatz abbrechen', apply('finishCall', { callId = call.identifier, abandon = true }) },
+        { 'Zurück', back }
+    }, hint)
+end
+
 local function backupMenu(back)
     local buttons = {}
+    buttons[#buttons + 1] = { 'KI-Verstärkung rufen', closeAnd(function()
+        pd.run('callAiBackup', { road = responseRoad() }, function(data)
+            pd.emote('radio')
+            pd.notice(data.message)
+        end)
+    end), section = 'KI-Streifen' }
+    buttons[#buttons + 1] = { 'KI-Verstärkung abbestellen', apply('cancelAiBackup'), section = 'KI-Streifen' }
     for _, code in ipairs({ 1, 2, 3, 99 }) do
-        buttons[#buttons + 1] = { 'Code ' .. code, apply('callPlayerBackup', { code = code }) }
+        buttons[#buttons + 1] = { 'Code ' .. code, apply('callPlayerBackup', { code = code }), section = 'Verstärkung durch Spieler' }
     end
-    buttons[#buttons + 1] = { 'Eigenen Hilferuf beenden', apply('cancelBackup') }
+    buttons[#buttons + 1] = { 'Eigenen Hilferuf beenden', apply('cancelBackup'), section = 'Verstärkung durch Spieler' }
     buttons[#buttons + 1] = { 'Zurück', back }
     pd.panel('Verstärkung', buttons)
 end
 
 local dispatch
-dispatch = function()
+dispatch = function(back)
     local buttons = {}
     local call = state.call
     if not state.duty then
         buttons[1] = { 'In den Dienst gehen', apply('duty') }
     else
         if call and call.status == 'Pending' then
-            buttons[#buttons + 1] = { 'Einsatz annehmen', closeAnd(acceptCall) }
-            buttons[#buttons + 1] = { 'Einsatz ablehnen', apply('finishCall') }
+            buttons[#buttons + 1] = { 'Einsatz annehmen', closeAnd(acceptCall), section = 'Einsätze' }
+            buttons[#buttons + 1] = { 'Einsatz ablehnen', apply('finishCall'), section = 'Einsätze' }
         elseif call then
-            buttons[#buttons + 1] = { 'Einsatzort markieren', closeAnd(function() waypoint(call) end) }
-            buttons[#buttons + 1] = { 'Einsatz abschließen', apply('finishCall') }
+            buttons[#buttons + 1] = { 'Einsatzort markieren', closeAnd(function() waypoint(call) end), section = 'Einsätze' }
+            if call.parking then
+                buttons[#buttons + 1] = { 'Falschparker bearbeiten', function()
+                    parkingMenu(function() dispatch(back) end)
+                end, section = 'Einsätze' }
+            else
+                buttons[#buttons + 1] = { 'Einsatz abschließen', apply('finishCall'), section = 'Einsätze' }
+            end
         else
-            buttons[#buttons + 1] = { 'Einsatz anfragen', apply('requestCall') }
+            buttons[#buttons + 1] = { 'Einsatz anfragen', apply('requestCall'), section = 'Einsätze' }
         end
         buttons[#buttons + 1] = { state.receive and 'Automatische Einsätze ausschalten' or 'Automatische Einsätze einschalten',
-            closeAnd(function() pd.run('receive', {}, function(data) state.receive = data.receive end) end) }
-        buttons[#buttons + 1] = { 'Verstärkung anfordern', function() backupMenu(dispatch) end }
+            closeAnd(function() pd.run('receive', {}, function(data) state.receive = data.receive end) end), section = 'Einsätze' }
+        buttons[#buttons + 1] = { 'Verstärkung anfordern', function()
+            backupMenu(function() dispatch(back) end)
+        end, section = 'Verstärkung' }
         for id, entry in pairs(backups) do
-            buttons[#buttons + 1] = { ('Code %d · %s'):format(entry.code, entry.caller), apply('acceptBackup', { backupID = id }) }
+            buttons[#buttons + 1] = { ('Code %d · %s'):format(entry.code, entry.caller), apply('acceptBackup', { backupID = id }),
+                section = 'Eingehende Hilferufe' }
         end
     end
+    if back then buttons[#buttons + 1] = { 'Zurück', back } end
     pd.panel('Dispatch', buttons, call and ('%s · Code %d\n%s'):format(call.name, call.responseCode, call.description))
 end
 pd.command('fivepd_dispatch', 'FivePD: Dispatch', 'Z', dispatch)
@@ -802,7 +1239,7 @@ local function zoneMenu(back)
                 radii[#radii + 1] = { radius .. ' m Radius', apply('zone', { speed = speed, radius = radius }) }
             end
             radii[#radii + 1] = { 'Zurück', function() zoneMenu(back) end }
-            pd.panel('Geschwindigkeitszone', radii)
+            pd.panel('Radius der Geschwindigkeitszone', radii, ('Tempolimit %d km/h'):format(speed))
         end }
     end
     buttons[#buttons + 1] = { 'Eigene Zone entfernen', apply('zone', { remove = true }) }
@@ -810,8 +1247,12 @@ local function zoneMenu(back)
     pd.panel('Geschwindigkeitszone', buttons)
 end
 
-local serviceLabels = { 'Rettungswagen', 'Abschleppdienst', 'Gefangenentransport', 'Feuerwehr',
-    'Leichentransport', 'Luftrettung', 'Tierkontrolle', 'Mechaniker', 'Taxi' }
+local serviceGroups = {
+    { title = 'Medizin', { 0, 'Rettungswagen' }, { 5, 'Luftrettung' }, { 4, 'Gerichtsmediziner / Leichentransport' } },
+    { title = 'Fahrzeuge', { 1, 'Abschleppdienst' }, { 7, 'Mechaniker' } },
+    { title = 'Personentransport', { 2, 'Gefangenentransport' }, { 8, 'Taxi' } },
+    { title = 'Einsatzstelle', { 3, 'Feuerwehr' }, { 6, 'Tierkontrolle' } }
+}
 
 function pd.serviceBody(service)
     local id = tonumber(service)
@@ -820,18 +1261,18 @@ function pd.serviceBody(service)
     if id == 0 or id == 4 or id == 5 or id == 6 or id == 8 then
         body.net = net(nearestPed(15, id ~= 8, id == 4, id == 6))
     end
-    if id and id ~= 5 then
-        local point = GetOffsetFromEntityInWorldCoords(PlayerPedId(), 0.0, -65.0, 0.0)
-        local found, position, heading = GetClosestVehicleNodeWithHeading(point.x, point.y, point.z, 1, 3.0, 0)
-        if found then body.road = { x = position.x, y = position.y, z = position.z, heading = heading } end
-    end
+    if id and id ~= 5 then body.road = responseRoad() end
     return body
 end
 
 local function serviceMenu(back)
     local buttons = {}
-    for i, label in ipairs(serviceLabels) do
-        buttons[#buttons + 1] = { label, closeAnd(function() pd.run('callService', pd.serviceBody(i - 1), function(data) pd.notice(data.message) end) end) }
+    for _, group in ipairs(serviceGroups) do
+        for _, service in ipairs(group) do
+            buttons[#buttons + 1] = { service[2], closeAnd(function()
+                pd.run('callService', pd.serviceBody(service[1]), function(data) pd.notice(data.message) end)
+            end), section = group.title }
+        end
     end
     buttons[#buttons + 1] = { 'Hilfsdienst beenden', apply('cancelService') }
     buttons[#buttons + 1] = { 'Zurück', back }
@@ -858,49 +1299,71 @@ local function stationMenu(back)
         showStations = not showStations
         updateStations()
         stationMenu(back)
-    end }
+    end, id = 'station-markers' }
     buttons[#buttons + 1] = { 'Zurück', back }
     pd.panel('Stationen', buttons)
 end
 
-local patrol
-patrol = function()
+local patrol, sceneMenu
+
+local function equipmentMenu()
     local buttons, flags = {}, state.flags or {}
-    if flags.dutyToggle or state.duty then buttons[#buttons + 1] = { state.duty and 'Dienst beenden' or 'In den Dienst gehen', apply('duty') } end
-    buttons[#buttons + 1] = { 'Classic-MDT', pd.mdt }
-    buttons[#buttons + 1] = { 'Dispatch', dispatch }
-    buttons[#buttons + 1] = { 'Stationen', function() stationMenu(patrol) end }
-    if state.duty then
-        if flags.spawnVehicle then buttons[#buttons + 1] = { 'Streifenfahrzeug', function() fleetMenu(patrol) end } end
-        if flags.getLoadout then buttons[#buttons + 1] = { 'Ausrüstung', function() loadoutMenu(patrol) end } end
-        if flags.objectPlacement then buttons[#buttons + 1] = { 'Absperrungen', function() objectMenu(patrol) end } end
-        if flags.speedzonePlacement then buttons[#buttons + 1] = { 'Geschwindigkeitszone', function() zoneMenu(patrol) end } end
-        if flags.refillHealth then buttons[#buttons + 1] = { 'Gesundheit und Schutz auffüllen', closeAnd(function()
+    if flags.spawnVehicle then
+        buttons[#buttons + 1] = { 'Streifenfahrzeug auswählen', function() fleetMenu(equipmentMenu) end, section = 'Fahrzeug' }
+    end
+    if flags.keepEngineRunning then
+        buttons[#buttons + 1] = { engine and 'Motor im Stand ausschalten' or 'Motor im Stand anlassen',
+            closeAnd(function() engine = not engine end), section = 'Fahrzeug' }
+    end
+    if flags.getLoadout then
+        buttons[#buttons + 1] = { 'Ausrüstung auswählen', function() loadoutMenu(equipmentMenu) end, section = 'Ausrüstung' }
+    end
+    if flags.refillHealth then
+        buttons[#buttons + 1] = { 'Gesundheit und Schutz auffüllen', closeAnd(function()
             pd.run('refill', {}, function()
                 local ped = PlayerPedId()
                 if not IsEntityDead(ped) then SetEntityHealth(ped, GetEntityMaxHealth(ped)); SetPedArmour(ped, 100) end
             end)
-        end) } end
-        if flags.keepEngineRunning then buttons[#buttons + 1] = { engine and 'Motor im Stand ausschalten' or 'Motor im Stand anlassen',
-            closeAnd(function() engine = not engine end) } end
-        buttons[#buttons + 1] = { 'Kennzeichen prüfen', closeAnd(plate) }
-        buttons[#buttons + 1] = { 'Hilfsdienste', function() serviceMenu(patrol) end }
-        buttons[#buttons + 1] = { 'Route zur Übergabestelle', closeAnd(nearestJail) }
+        end), section = 'Ausrüstung' }
+    end
+    buttons[#buttons + 1] = { 'Zurück', patrol }
+    pd.panel('Fahrzeug und Ausrüstung', buttons)
+end
+
+patrol = function()
+    local buttons, flags = {}, state.flags or {}
+    if flags.dutyToggle or state.duty then
+        buttons[#buttons + 1] = { state.duty and 'Dienst beenden' or 'In den Dienst gehen', apply('duty'), section = 'Dienst' }
+    end
+    buttons[#buttons + 1] = { 'Classic-MDT', pd.mdt, section = 'Dienst' }
+    buttons[#buttons + 1] = { 'Stationen', function() stationMenu(patrol) end, section = 'Dienst' }
+    buttons[#buttons + 1] = { 'Dispatch', function() dispatch(patrol) end, section = 'Streife' }
+    if state.duty then
+        buttons[#buttons + 1] = { 'Einsatzstelle', function() sceneMenu(patrol) end, section = 'Streife' }
+        if flags.spawnVehicle or flags.getLoadout or flags.refillHealth or flags.keepEngineRunning then
+            buttons[#buttons + 1] = { 'Fahrzeug und Ausrüstung', equipmentMenu, section = 'Streife' }
+        end
     end
     pd.panel('FivePD Streife', buttons, state.duty and 'Im Dienst' or 'Außer Dienst')
 end
 pd.command('fivepd_patrol', 'FivePD: Streifenmenü', 'F11', function() pd.refresh(patrol) end)
 pd.command('fivepd_patrol_alt', 'FivePD: Streifenmenü (Alternative)', 'F6', function() pd.refresh(patrol) end)
 
-local function sceneMenu()
+sceneMenu = function(back)
     local flags = state.flags or {}
-    pd.panel('Einsatzstelle', {
-        { 'Kennzeichen prüfen', closeAnd(plate) },
-        { 'Hilfsdienste', function() serviceMenu(sceneMenu) end },
-        { 'Absperrungen', flags.objectPlacement and function() objectMenu(sceneMenu) end },
-        { 'Nagelband platzieren / aufnehmen', flags.objectPlacement and apply('spike') },
-        { 'Geschwindigkeitszone', flags.speedzonePlacement and function() zoneMenu(sceneMenu) end }
-    })
+    local function backToScene() sceneMenu(back) end
+    local buttons = {
+        { 'Kennzeichen prüfen', closeAnd(plate), section = 'Kontrolle' },
+        { 'Hilfsdienste', function() serviceMenu(backToScene) end, section = 'Absicherung und Hilfe' },
+        { 'Absperrungen', flags.objectPlacement and function() objectMenu(backToScene) end, section = 'Absicherung und Hilfe' },
+        { 'Nagelband platzieren / aufnehmen', flags.objectPlacement and apply('spike'), section = 'Absicherung und Hilfe' },
+        { 'Geschwindigkeitszone', flags.speedzonePlacement and function() zoneMenu(backToScene) end, section = 'Absicherung und Hilfe' }
+    }
+    if state.call and state.call.parking and state.call.status == 'Active' then
+        table.insert(buttons, 2, { 'Falschparker bearbeiten', function() parkingMenu(backToScene) end, section = 'Kontrolle' })
+    end
+    if back then buttons[#buttons + 1] = { 'Zurück', back } end
+    pd.panel('Einsatzstelle', buttons)
 end
 pd.command('fivepd_scene', 'FivePD: Einsatzstelle und Hilfsdienste', 'G', sceneMenu)
 
@@ -979,6 +1442,8 @@ CreateThread(function()
     local nextAlpr = 0
     while true do
         Wait(300)
+        if (state.call and state.call.parking) or parkingBlip then markParkingVehicle() end
+        if state.duty then updateWantedProtection() end
         local ped = PlayerPedId()
         local vehicle = GetVehiclePedIsIn(ped, false)
         if selectedCar then
